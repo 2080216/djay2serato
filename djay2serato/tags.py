@@ -1,0 +1,119 @@
+"""Read and write the tags Serato uses, in MP3 (ID3) and MP4/M4A files."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+from mutagen.id3 import GEOB, ID3, TBPM, TKEY, ID3NoHeaderError
+from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
+
+from . import serato
+
+MP4_EXT = {".mp4", ".m4a", ".m4v", ".aac", ".alac"}
+SUPPORTED = {".mp3"} | MP4_EXT
+
+_MP4_MARKERS = "----:com.serato.dj:markersv2"
+_MP4_KEY = "----:com.apple.iTunes:initialkey"
+
+
+@dataclass
+class FileTags:
+    entries: list = field(default_factory=list)   # Serato Markers2 entries
+    bpm: str | None = None
+    key: str | None = None
+
+
+def supported(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in SUPPORTED
+
+
+def read(path: str) -> FileTags:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".mp3":
+        try:
+            t = ID3(path)
+        except ID3NoHeaderError:
+            return FileTags()
+        geob = t.getall("GEOB:Serato Markers2")
+        entries = serato.parse_entries(geob[0].data) if geob else []
+        bpm = t.get("TBPM")
+        key = t.get("TKEY")
+        return FileTags(entries, bpm.text[0] if bpm and bpm.text else None,
+                        key.text[0] if key and key.text else None)
+    if ext in MP4_EXT:
+        t = MP4(path)
+        tags = t.tags or {}
+        entries = []
+        if _MP4_MARKERS in tags:
+            entries = serato.parse_entries(serato.mp4_unwrap(bytes(tags[_MP4_MARKERS][0])))
+        bpm = tags.get("tmpo")
+        key = tags.get(_MP4_KEY)
+        return FileTags(entries, str(bpm[0]) if bpm else None,
+                        bytes(key[0]).decode("utf-8", "replace") if key else None)
+    raise ValueError(f"unsupported file type: {ext}")
+
+
+def write(path: str, entries: list | None, bpm: float | None, key: str | None) -> None:
+    """Write only what is given (None = leave that tag alone)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".mp3":
+        try:
+            t = ID3(path)
+        except ID3NoHeaderError:
+            t = ID3()
+        if entries is not None:
+            t.delall("GEOB:Serato Markers2")
+            t.add(GEOB(encoding=0, mime="application/octet-stream",
+                       desc="Serato Markers2", data=serato.build_content(entries)))
+        if bpm is not None:
+            t.setall("TBPM", [TBPM(encoding=3, text=[_bpm_text(bpm)])])
+        if key is not None:
+            t.setall("TKEY", [TKEY(encoding=3, text=[key])])
+        # Keep the ID3 version the file already uses (Serato reads v2.3 and v2.4).
+        t.save(path, v2_version=t.version[1] if t.version[1] in (3, 4) else 4)
+        return
+    if ext in MP4_EXT:
+        t = MP4(path)
+        if t.tags is None:
+            t.add_tags()
+        if entries is not None:
+            value = serato.mp4_wrap(serato.build_content(entries))
+            t.tags[_MP4_MARKERS] = [MP4FreeForm(value, dataformat=AtomDataType.UTF8)]
+        if bpm is not None:
+            t.tags["tmpo"] = [int(round(bpm))]
+        if key is not None:
+            t.tags[_MP4_KEY] = [MP4FreeForm(key.encode("utf-8"), dataformat=AtomDataType.UTF8)]
+        t.save()
+        return
+    raise ValueError(f"unsupported file type: {ext}")
+
+
+def mp3_has_gapless_header(path: str) -> bool:
+    """True if the first MP3 frame is a Xing/Info (LAME, Lavc) header frame.
+
+    On these files djay places cues 50 ms earlier than Serato does: it skips the
+    header frame and encoder delay, Serato does not.
+    """
+    if os.path.splitext(path)[1].lower() != ".mp3":
+        return False
+    with open(path, "rb") as f:
+        head = f.read(10)
+        start = 0
+        if head[:3] == b"ID3" and len(head) == 10:
+            sz = head[6:10]
+            start = 10 + ((sz[0] << 21) | (sz[1] << 14) | (sz[2] << 7) | sz[3])
+            if head[5] & 0x10:
+                start += 10
+        f.seek(start)
+        d = f.read(65536)
+    i = 0
+    while i < len(d) - 4:
+        if d[i] == 0xFF and d[i + 1] & 0xE0 == 0xE0 and d[i + 2] & 0xF0 not in (0x00, 0xF0):
+            frame = d[i:i + 200]
+            return b"Xing" in frame or b"Info" in frame
+        i += 1
+    return False
+
+
+def _bpm_text(bpm: float) -> str:
+    return str(int(round(bpm))) if abs(bpm - round(bpm)) < 0.005 else f"{bpm:.2f}"

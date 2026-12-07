@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "djay2serato"
+version = "0.1.0"
+description = "Copy hot cues, BPM and key from djay Pro (Windows) into the tags Serato DJ reads."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["mutagen>=1.47"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Topic :: Multimedia :: Sound/Audio",
+]
+
+[project.urls]
+Homepage = "https://github.com/2080216/djay2serato"
+
+[project.scripts]
+djay2serato = "djay2serato.__main__:main"
+
+[tool.setuptools]
+packages = ["djay2serato"]
