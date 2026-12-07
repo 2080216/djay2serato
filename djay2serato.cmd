@@ -1,9 +1,14 @@
 @echo off
-rem djay2serato: drop music files or folders on this file to sync just those tracks,
-rem or double-click it for the whole djay library. It always shows a dry run first and
-rem asks before writing anything.
+rem Opens the djay2serato window. Drop music files or folders on this file to open it
+rem with just those tracks. Nothing is written until you press Write in the window.
 cd /d "%~dp0"
-py -c "import mutagen" 2>nul || py -m pip install --user --quiet -r requirements.txt
-py -m djay2serato --ask %*
-echo.
-pause
+where py >nul 2>nul || (
+  echo Python is not installed. Get it from https://www.python.org/downloads/ and run this again.
+  pause
+  exit /b 1
+)
+py -c "import mutagen" 2>nul || (
+  echo First run: installing mutagen...
+  py -m pip install --user --quiet -r requirements.txt || (pause & exit /b 1)
+)
+start "" pyw -m djay2serato --gui %*

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "djay2serato"
-version = "0.1.0"
+version = "0.2.0"
 description = "Copy hot cues, BPM and key from djay Pro (Windows) into the tags Serato DJ reads."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -22,6 +22,9 @@ Homepage = "https://github.com/2080216/djay2serato"
 
 [project.scripts]
 djay2serato = "djay2serato.__main__:main"
+
+[project.gui-scripts]
+djay2serato-gui = "djay2serato.gui:cli"
 
 [tool.setuptools]
 packages = ["djay2serato"]

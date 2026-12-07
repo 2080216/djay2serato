@@ -1,0 +1,541 @@
+"""The djay2serato window: see which tracks need updating, check the changes, write them.
+
+Start it with djay2serato.cmd, `djay2serato-gui`, `py -m djay2serato --gui`, or from the
+right-click menu ("Write djay info to file"), which passes the clicked files/folders.
+"""
+from __future__ import annotations
+
+import os
+import queue
+import sys
+import threading
+import time
+import traceback
+
+if __package__ in (None, ""):        # run as a script (right-click menu, ZIP download)
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+from djay2serato import __version__, djay, shell_menu, sync, tags
+
+APP_TITLE = "djay2serato: djay Pro to Serato DJ"
+
+STATUS_TEXT = {
+    sync.CHANGE: "Needs update",
+    sync.SAME: "Up to date",
+    sync.MISSING: "File not found",
+    sync.UNSUPPORTED: "Type not supported",
+    sync.ERROR: "Can't read tags",
+    "written": "Written",
+    "failed": "Write failed",
+}
+SHOW_CHOICES = ["Needs update", "All tracks", "Problems"]
+CUE_CHOICES = {"Merge with Serato's cues": "merge",
+               "Replace Serato's cues": "replace",
+               "Don't copy cues": "skip"}
+
+
+def summary(r: sync.Result) -> str:
+    if r.status == sync.ERROR:
+        return r.error
+    if r.status != sync.CHANGE or not r.write:
+        return ""
+    parts = []
+    n = sum(1 for c in r.changes if c.startswith("  cue"))
+    if n:
+        parts.append(f"{n} cue{'s' if n > 1 else ''}")
+    if r.write["bpm"] is not None:
+        parts.append(f"BPM {tags._bpm_text(r.write['bpm'])}")
+    if r.write["key"]:
+        parts.append(f"key {r.write['key']}")
+    return ", ".join(parts)
+
+
+class App(tk.Tk):
+    def __init__(self, paths=None, db=djay.DEFAULT_DB, backup_dir=sync.DEFAULT_BACKUP_DIR):
+        super().__init__()
+        self.paths = list(paths or [])
+        self.db = db
+        self.backup_dir = backup_dir
+        self.tracks: list[djay.Track] = []
+        self.results: list[sync.Result] = []
+        self.unknown: list[str] = []
+        self.busy = False
+        self.events: queue.Queue = queue.Queue()
+        self.sort_col, self.sort_rev = None, False
+
+        self.title(APP_TITLE)
+        self.k = max(1.0, self.winfo_fpixels("1i") / 96)     # display scaling (125%, 150% ...)
+        self.geometry(f"{self._px(1100)}x{self._px(680)}")
+        self.minsize(self._px(760), self._px(460))
+        from tkinter import font as tkfont
+        line = tkfont.nametofont("TkDefaultFont").metrics("linespace")
+        ttk.Style(self).configure("Treeview", rowheight=int(line * 1.45))
+        self.report_callback_exception = self._on_error
+        self._build()
+        self.after(50, self._poll)
+        self.after(100, self.reload)
+
+    def _px(self, n: float) -> int:
+        return int(n * self.k)
+
+    # ---------- layout ----------
+    def _build(self):
+        menubar = tk.Menu(self)
+        m_file = tk.Menu(menubar, tearoff=False)
+        m_file.add_command(label="Reload djay library", command=self.reload, accelerator="F5")
+        m_file.add_command(label="Show whole library", command=self.show_all_library)
+        m_file.add_command(label="Open backups folder", command=self.open_backups)
+        m_file.add_separator()
+        m_file.add_command(label="Exit", command=self.destroy)
+        menubar.add_cascade(label="File", menu=m_file)
+        self.m_tools = tk.Menu(menubar, tearoff=False)
+        self.m_tools.add_command(label="Add \"Write djay info to file\" to the right-click menu",
+                                 command=self.install_menu)
+        self.m_tools.add_command(label="Remove it from the right-click menu", command=self.uninstall_menu)
+        menubar.add_cascade(label="Right-click menu", menu=self.m_tools)
+        m_help = tk.Menu(menubar, tearoff=False)
+        m_help.add_command(label="How it works", command=self.show_help)
+        m_help.add_command(label="About", command=lambda: messagebox.showinfo(
+            "About", f"djay2serato {__version__}\n\nCopies hot cues, BPM and key from djay Pro "
+                     "into the tags Serato DJ reads.\nNot affiliated with Algoriddim or Serato.",
+            parent=self))
+        menubar.add_cascade(label="Help", menu=m_help)
+        self.config(menu=menubar)
+        self.bind("<F5>", lambda e: self.reload())
+
+        top = ttk.Frame(self, padding=(10, 8, 10, 4))
+        top.pack(fill="x")
+        self.headline = ttk.Label(top, text="Loading djay library...", font=("Segoe UI", 12, "bold"))
+        self.headline.pack(side="left")
+        ttk.Label(top, text="Search").pack(side="left", padx=(24, 4))
+        self.search = tk.StringVar()
+        self.search.trace_add("write", lambda *a: self.refresh())
+        ttk.Entry(top, textvariable=self.search, width=28).pack(side="left")
+        ttk.Label(top, text="Show").pack(side="left", padx=(16, 4))
+        self.show = tk.StringVar(value=SHOW_CHOICES[0])
+        cb = ttk.Combobox(top, textvariable=self.show, values=SHOW_CHOICES, state="readonly", width=14)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+
+        self.scope = ttk.Label(self, padding=(10, 0, 10, 4), foreground="#555")
+        self.scope.pack(fill="x")
+
+        body = ttk.PanedWindow(self, orient="vertical")
+        body.pack(fill="both", expand=True, padx=10)
+
+        table = ttk.Frame(body)
+        cols = ("status", "title", "artist", "changes", "file")
+        self.tree = ttk.Treeview(table, columns=cols, show="headings", selectmode="extended")
+        for col, text, width, stretch in (("status", "Status", 135, False), ("title", "Title", 260, True),
+                                          ("artist", "Artist", 170, True), ("changes", "Will write", 200, True),
+                                          ("file", "File", 300, True)):
+            self.tree.heading(col, text=text, command=lambda c=col: self.sort_by(c))
+            self.tree.column(col, width=self._px(width), stretch=stretch, anchor="w")
+        ysb = ttk.Scrollbar(table, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=ysb.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        ysb.grid(row=0, column=1, sticky="ns")
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        self.tree.tag_configure(sync.CHANGE, foreground="#9a5b00")
+        self.tree.tag_configure(sync.SAME, foreground="#666666")
+        self.tree.tag_configure("problem", foreground="#b00020")
+        self.tree.tag_configure("written", foreground="#1b7f2a")
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.on_select())
+        self.tree.bind("<Double-1>", lambda e: self.write_selected())
+        body.add(table, weight=4)
+
+        detail = ttk.LabelFrame(body, text="Selected track", padding=6)
+        self.details = tk.Text(detail, height=7, wrap="word", relief="flat", font=("Consolas", 10),
+                               background=self.cget("background"))
+        self.details.pack(fill="both", expand=True)
+        self.details.configure(state="disabled")
+        body.add(detail, weight=1)
+
+        opts = ttk.Frame(self, padding=(10, 6, 10, 0))
+        opts.pack(fill="x")
+        ttk.Label(opts, text="Cues:").pack(side="left")
+        self.cue_mode = tk.StringVar(value=next(iter(CUE_CHOICES)))
+        cm = ttk.Combobox(opts, textvariable=self.cue_mode, values=list(CUE_CHOICES),
+                          state="readonly", width=24)
+        cm.pack(side="left", padx=(4, 16))
+        cm.bind("<<ComboboxSelected>>", lambda e: self.reanalyze())
+        self.write_bpm = tk.BooleanVar(value=True)
+        self.write_key = tk.BooleanVar(value=True)
+        self.overwrite = tk.BooleanVar(value=False)
+        for text, var in (("Write BPM", self.write_bpm), ("Write key", self.write_key),
+                          ("Replace BPM/key the file already has", self.overwrite)):
+            ttk.Checkbutton(opts, text=text, variable=var, command=self.reanalyze).pack(side="left", padx=(0, 14))
+
+        bottom = ttk.Frame(self, padding=10)
+        bottom.pack(fill="x")
+        self.progress = ttk.Progressbar(bottom, length=220, mode="determinate")
+        self.progress.pack(side="left")
+        self.status = ttk.Label(bottom, text="")
+        self.status.pack(side="left", padx=10)
+        self.btn_all = ttk.Button(bottom, text="Write all", command=self.write_all)
+        self.btn_all.pack(side="right")
+        self.btn_sel = ttk.Button(bottom, text="Write selected", command=self.write_selected)
+        self.btn_sel.pack(side="right", padx=8)
+
+    # ---------- background work ----------
+    def _run_bg(self, fn, *args):
+        self.busy = True
+        self._update_buttons()
+
+        def target():
+            try:
+                fn(*args)
+            except Exception as e:  # report in the window
+                self.events.put(("error", f"{e}\n\n{traceback.format_exc()}"))
+            finally:
+                self.events.put(("idle", None))
+        threading.Thread(target=target, daemon=True).start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, data = self.events.get_nowait()
+                getattr(self, "_ev_" + kind)(data)
+        except queue.Empty:
+            pass
+        self.after(50, self._poll)
+
+    def _ev_progress(self, data):
+        done, total, text = data
+        self.progress.configure(maximum=max(total, 1), value=done)
+        self.status.configure(text=text)
+
+    def _ev_loaded(self, data):
+        self.tracks, self.results, self.unknown = data
+        self.refresh()
+
+    def _ev_row(self, data):
+        idx, status, error = data
+        r = self.results[idx]
+        r.status = status
+        if error:
+            r.error = error
+        self._update_row(idx)
+
+    def _ev_done_writing(self, data):
+        ok, failed, backup_root = data
+        self.refresh()
+        msg = f"{ok} file(s) updated."
+        if failed:
+            msg += f"\n{failed} file(s) failed. Their originals are in the backup folder."
+        if ok:
+            msg += ("\n\nIn Serato DJ, select these tracks and choose Files > Rescan ID3 Tags "
+                    "(or remove and re-add them) to see the new cues, BPM and key."
+                    f"\n\nBackups: {backup_root}")
+        (messagebox.showwarning if failed else messagebox.showinfo)("Done", msg, parent=self)
+
+    def _ev_error(self, text):
+        messagebox.showerror("Error", text, parent=self)
+
+    def _ev_idle(self, _):
+        self.busy = False
+        self._update_buttons()
+
+    # ---------- actions ----------
+    def options(self) -> sync.Options:
+        return sync.Options(cues=CUE_CHOICES[self.cue_mode.get()], overwrite_tags=self.overwrite.get(),
+                            no_bpm=not self.write_bpm.get(), no_key=not self.write_key.get())
+
+    def reload(self):
+        if self.busy:
+            return
+        self.headline.configure(text="Loading djay library...")
+        self._run_bg(self._load, self.options())
+
+    def _load(self, opts):
+        self.events.put(("progress", (0, 1, "Reading djay library...")))
+        try:
+            tracks = djay.load_tracks(self.db)
+        except FileNotFoundError as e:
+            self.events.put(("error", f"{e}\n\nIs djay Pro installed and has it been opened once?"))
+            tracks = []
+        tracks, unknown = sync.select(tracks, None, self.paths)
+        self.events.put(("loaded", (tracks, self._analyze_all(tracks, opts), unknown)))
+
+    def _analyze_all(self, tracks, opts):
+        results = []
+        for i, t in enumerate(tracks):
+            if i % 10 == 0:
+                self.events.put(("progress", (i, len(tracks), f"Checking files... {i}/{len(tracks)}")))
+            results.append(sync.analyze(t, opts))
+        self.events.put(("progress", (0, 1, f"Checked {len(tracks)} tracks. Nothing is written until you press Write.")))
+        return results
+
+    def reanalyze(self):
+        if self.busy or not self.tracks:
+            return
+        tracks, unknown = self.tracks, self.unknown
+        opts = self.options()
+        self._run_bg(lambda: self.events.put(("loaded", (tracks, self._analyze_all(tracks, opts), unknown))))
+
+    def show_all_library(self):
+        self.paths = []
+        self.reload()
+
+    def visible(self, r: sync.Result) -> bool:
+        show = self.show.get()
+        if show == "Needs update" and r.status not in (sync.CHANGE, "written", "failed"):
+            return False
+        if show == "Problems" and r.status not in (sync.MISSING, sync.UNSUPPORTED, sync.ERROR, "failed"):
+            return False
+        q = self.search.get().strip().lower()
+        if q:
+            t = r.track
+            hay = f"{t.title} {t.artist} {t.path or ''}".lower()
+            return all(w in hay for w in q.split())
+        return True
+
+    def _row_values(self, r: sync.Result):
+        t = r.track
+        title = t.title or (os.path.splitext(os.path.basename(t.path))[0] if t.path else "")
+        return (STATUS_TEXT.get(r.status, r.status), title, t.artist, summary(r), t.path or "")
+
+    def _row_tag(self, r: sync.Result) -> str:
+        if r.status in (sync.MISSING, sync.UNSUPPORTED, sync.ERROR, "failed"):
+            return "problem"
+        return r.status
+
+    def _update_row(self, idx: int):
+        iid = str(idx)
+        if self.tree.exists(iid):
+            r = self.results[idx]
+            self.tree.item(iid, values=self._row_values(r), tags=(self._row_tag(r),))
+        self._update_buttons()
+
+    def refresh(self):
+        selected = set(self.tree.selection())
+        self.tree.delete(*self.tree.get_children())
+        order = list(range(len(self.results)))
+        if self.sort_col:
+            ci = ("status", "title", "artist", "changes", "file").index(self.sort_col)
+            order.sort(key=lambda i: str(self._row_values(self.results[i])[ci]).lower(), reverse=self.sort_rev)
+        for i in order:
+            r = self.results[i]
+            if self.visible(r):
+                self.tree.insert("", "end", iid=str(i), values=self._row_values(r), tags=(self._row_tag(r),))
+        keep = [i for i in selected if self.tree.exists(i)]
+        if keep:
+            self.tree.selection_set(keep)
+
+        n_change = sum(r.status == sync.CHANGE for r in self.results)
+        n_same = sum(r.status == sync.SAME for r in self.results)
+        n_prob = len(self.results) - n_change - n_same - sum(r.status == "written" for r in self.results)
+        self.headline.configure(text=f"{n_change} of {len(self.results)} tracks need updating")
+        scope = ("Showing the tracks you chose: " + "; ".join(self.paths)) if self.paths \
+            else f"Whole djay library ({self.db})"
+        extra = []
+        if n_same:
+            extra.append(f"{n_same} up to date")
+        if n_prob > 0:
+            extra.append(f"{n_prob} with problems (Show: Problems)")
+        if self.unknown:
+            extra.append(f"{len(self.unknown)} chosen file(s) not in djay")
+        self.scope.configure(text=scope + ("   |   " + ", ".join(extra) if extra else ""))
+        self._update_buttons()
+        self.on_select()
+
+    def sort_by(self, col):
+        self.sort_rev = not self.sort_rev if self.sort_col == col else False
+        self.sort_col = col
+        self.refresh()
+
+    def _selected_changes(self) -> list[int]:
+        return [int(i) for i in self.tree.selection() if self.results[int(i)].status == sync.CHANGE]
+
+    def _update_buttons(self):
+        n_sel = len(self._selected_changes()) if self.results else 0
+        n_all = sum(r.status == sync.CHANGE for r in self.results)
+        self.btn_sel.configure(text=f"Write selected ({n_sel})",
+                               state="normal" if n_sel and not self.busy else "disabled")
+        self.btn_all.configure(text=f"Write all that need updating ({n_all})",
+                               state="normal" if n_all and not self.busy else "disabled")
+
+    def on_select(self):
+        self._update_buttons()
+        sel = self.tree.selection()
+        lines = []
+        if len(sel) == 1:
+            r = self.results[int(sel[0])]
+            t = r.track
+            lines.append(f"{t.artist} - {t.title}".strip(" -"))
+            lines.append(t.path or "(no file path in djay)")
+            lines.append("")
+            if r.status == sync.CHANGE:
+                lines.append("Will write:")
+            elif r.status == sync.SAME:
+                lines.append("Nothing to write: the file already matches djay.")
+            elif r.status == "written":
+                lines.append("Written.")
+            elif r.status == sync.MISSING:
+                lines.append("djay's file path doesn't exist on this PC (moved, renamed or drive not connected).")
+            elif r.status == sync.UNSUPPORTED:
+                lines.append("Only MP3 and MP4/M4A files are supported.")
+            if r.error:
+                lines.append(r.error)
+            lines += [c.strip() for c in r.changes]
+        elif len(sel) > 1:
+            lines.append(f"{len(sel)} tracks selected, {len(self._selected_changes())} of them need updating.")
+        else:
+            lines.append("Click a track to see what will be written. Ctrl+click or Shift+click to select several.")
+        self.details.configure(state="normal")
+        self.details.delete("1.0", "end")
+        self.details.insert("1.0", "\n".join(lines))
+        self.details.configure(state="disabled")
+
+    def write_selected(self):
+        self._write(self._selected_changes())
+
+    def write_all(self):
+        self._write([i for i, r in enumerate(self.results) if r.status == sync.CHANGE])
+
+    def _write(self, idxs: list[int]):
+        if self.busy or not idxs:
+            return
+        n = len(idxs)
+        if not messagebox.askyesno(
+                "Write to files",
+                f"Write djay's cues, BPM and key into {n} file{'s' if n > 1 else ''}?\n\n"
+                f"Each file is copied to\n{self.backup_dir}\nbefore it is changed.", icon="warning", parent=self):
+            return
+        self._run_bg(self._write_bg, idxs)
+
+    def _write_bg(self, idxs):
+        backup_root = sync.new_backup_root(self.backup_dir)
+        ok = failed = 0
+        for k, i in enumerate(idxs):
+            r = self.results[i]
+            self.events.put(("progress", (k, len(idxs), f"Writing {k + 1}/{len(idxs)}: "
+                                                        f"{os.path.basename(r.track.path)}")))
+            try:
+                sync.write_track(r.track.path, r.write, backup_root)
+                ok += 1
+                self.events.put(("row", (i, "written", "")))
+            except Exception as e:
+                failed += 1
+                self.events.put(("row", (i, "failed", f"Write failed: {e}")))
+        self.events.put(("progress", (len(idxs), len(idxs), f"Done: {ok} written, {failed} failed")))
+        self.events.put(("done_writing", (ok, failed, backup_root)))
+
+    def open_backups(self):
+        os.makedirs(self.backup_dir, exist_ok=True)
+        os.startfile(self.backup_dir)
+
+    def install_menu(self):
+        try:
+            shell_menu.install()
+        except OSError as e:
+            messagebox.showerror("Right-click menu", f"Could not add it: {e}", parent=self)
+            return
+        messagebox.showinfo(
+            "Right-click menu",
+            "Added. Right-click MP3/M4A/MP4 files or a folder and choose \"Write djay info to file\".\n\n"
+            "On Windows 11 it is under \"Show more options\" (or Shift+right-click).\n\n"
+            "If you move this djay2serato folder, add it again from here.", parent=self)
+
+    def uninstall_menu(self):
+        shell_menu.uninstall()
+        messagebox.showinfo("Right-click menu", "Removed from the right-click menu.", parent=self)
+
+    def show_help(self):
+        messagebox.showinfo("How it works", (
+            "djay keeps cues, BPM and key in its own library, so Serato never sees them. "
+            "This app writes them into the music files, where Serato reads them.\n\n"
+            "1. Tracks marked \"Needs update\" have djay info that the file doesn't have yet. "
+            "Click one to see exactly what will be written.\n"
+            "2. Select tracks and press Write selected, or Write all.\n"
+            "3. In Serato DJ, select the tracks and choose Files > Rescan ID3 Tags.\n\n"
+            "Every file is backed up before it is changed (File > Open backups folder). "
+            "Only tags change; the audio stays the same. djay's own library is only read."), parent=self)
+
+    def _on_error(self, exc, val, tb):
+        messagebox.showerror("Error", "".join(traceback.format_exception(exc, val, tb)), parent=self)
+
+
+# ---------- right-click menu: many selected files arrive as many launches ----------
+
+def collect_menu_paths(paths: list[str], wait: float = 0.7) -> list[str] | None:
+    """Explorer starts one process per selected file. The first one gathers all the
+    paths and opens the window; the others hand over their path and exit (None)."""
+    qdir = os.path.join(os.environ.get("TEMP", os.path.expanduser("~")), "djay2serato")
+    os.makedirs(qdir, exist_ok=True)
+    qfile, lock = os.path.join(qdir, "selected.txt"), os.path.join(qdir, "selected.lock")
+    for _ in range(20):
+        try:
+            with open(qfile, "a", encoding="utf-8") as f:
+                f.write("".join(p + "\n" for p in paths))
+            break
+        except PermissionError:
+            time.sleep(0.05)
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            if time.time() - os.path.getmtime(lock) > 15:   # left over from a crash
+                os.remove(lock)
+                return collect_menu_paths([], wait)
+        except OSError:
+            pass
+        return None
+    os.close(fd)
+    try:
+        time.sleep(wait)
+        got: list[str] = []
+        for _ in range(20):
+            try:
+                with open(qfile, encoding="utf-8") as f:
+                    got = f.read().splitlines()
+                os.remove(qfile)
+                break
+            except PermissionError:
+                time.sleep(0.05)
+            except FileNotFoundError:
+                break
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass
+    seen, out = set(), []
+    for p in got:
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return out
+
+
+def _dpi_aware():
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def main(paths=None, db=djay.DEFAULT_DB, backup_dir=sync.DEFAULT_BACKUP_DIR, from_menu=False) -> int:
+    paths = list(paths or [])
+    if from_menu:
+        paths = collect_menu_paths(paths)
+        if paths is None:
+            return 0
+    _dpi_aware()
+    App(paths, db, backup_dir).mainloop()
+    return 0
+
+
+def cli() -> int:
+    args = sys.argv[1:]
+    from_menu = "--from-menu" in args
+    return main([a for a in args if a != "--from-menu"], from_menu=from_menu)
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

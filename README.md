@@ -15,56 +15,71 @@ files in Serato's own format.
 | BPM | `TBPM` (MP3) / `tmpo` (MP4), only if the file has none* |
 | Key | `TKEY` (MP3) / `initialkey` (MP4), only if the file has none* |
 
-\* add `--overwrite-tags` to replace existing values.
+\* or tick *Replace BPM/key the file already has* (`--overwrite-tags`).
 
-- **Safe by default.** Without `--apply`, it only prints what would change.
-- **Backups.** With `--apply`, every file is copied to
-  `Music\djay2serato backups\<date time>\` before it is changed.
+- **See before you write.** The app lists every track and shows exactly what it would
+  write. Nothing changes until you press **Write** and confirm.
+- **Backups.** Every file is copied to `Music\djay2serato backups\<date time>\` before
+  it is changed.
 - **djay is never touched.** The library is copied to a temp folder and read from there.
 - **Merges with Serato.** djay cues replace Serato cues in the same slot. Other Serato
-  cues, loops, flips, track colour and BPM lock stay as they are. Use `--cues replace`
-  to keep only djay's cues, or `--cues skip` to leave cues alone.
+  cues, loops, flips, track colour and BPM lock stay as they are. You can also choose to
+  replace all Serato cues, or not copy cues at all.
 - **Checks each write.** It re-reads every file after writing it and reports any mismatch.
 - **Leaves audio alone.** It only changes tags; the audio data stays byte-for-byte the same.
 
-> **Back up your music first.** The tool makes its own backups before writing, but
-> it changes tags in your files: keep a separate copy of your library before you run
-> it with `--apply`.
+> **Back up your music first.** The app makes its own backups before writing, but it
+> changes tags in your files: keep a separate copy of your library too.
 
 ## Install
 
 You need **Windows** and **Python 3.10 or newer** from
 [python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*).
 
-**Option 1: pip**
+**Option 1: download the ZIP (easiest)**
+
+1. On GitHub, choose **Code → Download ZIP** and unzip it somewhere it can stay,
+   for example `Documents\djay2serato`.
+2. Double-click **`djay2serato.cmd`**. The first time, it installs the one thing it
+   needs (`mutagen`); then the window opens.
+
+**Option 2: pip**
 
 ```powershell
 pip install git+https://github.com/2080216/djay2serato
 ```
 
-Then run `djay2serato` from any terminal.
+Then start the window with `djay2serato-gui`, or use `djay2serato` in a terminal.
 
-**Option 2: download the ZIP**
+## The app
 
-1. On GitHub, choose **Code → Download ZIP** and unzip it anywhere.
-2. Double-click `djay2serato.cmd`. The first run installs the one dependency
-   (`mutagen`), shows a dry run and asks before writing. Or drop files on it (below).
+1. Open it (double-click `djay2serato.cmd`). It reads your djay library and checks every
+   file. The top line says how many tracks need updating.
+2. **Needs update** tracks have cues, BPM or key in djay that the file doesn't have yet.
+   The *Will write* column sums it up; click a track to see every cue it will write.
+   Use **Show** to see all tracks or only problems (file not found, unsupported type),
+   and **Search** to find a track.
+3. Select tracks (Ctrl+click or Shift+click for several) and press **Write selected**,
+   or press **Write all that need updating**. Confirm, and the rows turn green.
+4. In **Serato DJ**, select those tracks and choose **Files → Rescan ID3 Tags** (or
+   remove and re-add them) so Serato loads the new cues, BPM and key.
 
-## Drag and drop
+Options at the bottom: how to combine cues with Serato's, whether to write BPM and key,
+and whether to replace BPM/key the file already has. **File → Open backups folder**
+shows the backups.
 
-Select music files or folders in File Explorer and **drop them on `djay2serato.cmd`**.
-A window opens that:
+### Right-click menu
 
-1. shows what would change for just those tracks (folders include their subfolders),
-2. asks `Write these changes ... [y/N]`: type `y` and Enter to write, or anything
-   else to leave the files alone,
-3. backs up each file before writing, and waits for a key before closing.
+In the app, choose **Right-click menu → Add "Write djay info to file"**. Then right-click
+MP3/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
+the app opens with just those tracks. On Windows 11 it's under **Show more options**
+(or Shift+right-click). It only adds entries for your Windows user (no admin rights);
+remove it from the same menu. If you move the djay2serato folder, add it again.
 
-Double-click `djay2serato.cmd` with nothing dropped on it to do the same for your
-whole djay library. Dropped files that djay doesn't know are listed as `NOT IN DJAY`.
+### Drag and drop
 
-Tip: right-click `djay2serato.cmd` → **Show more options → Send to → Desktop (create
-shortcut)**. You can drop files on the shortcut too.
+Drop music files or folders on `djay2serato.cmd` (or a desktop shortcut to it) to open
+the app with just those tracks.
 
 ## Use from a terminal
 
@@ -73,14 +88,11 @@ djay2serato                       # dry run: show what would change
 djay2serato --apply               # write it
 djay2serato --only "Miles On It" --apply   # just one track
 djay2serato "M:\Music\New crate"  # just the tracks in a folder (and its subfolders)
+djay2serato --gui                 # open the window
 djay2serato --help
 ```
 
-With the ZIP, use `.\djay2serato.cmd` in place of `djay2serato` (from the unzipped
-folder), or `py -m djay2serato`.
-
-Then, in Serato DJ, select the tracks and choose **Files → Rescan ID3 Tags** (or
-remove and re-add them) so Serato loads the new data.
+With the ZIP, use `py -m djay2serato` from the unzipped folder in place of `djay2serato`.
 
 ### Options
 
@@ -96,7 +108,8 @@ remove and re-add them) so Serato loads the new data.
 | `--backup-dir DIR` | Put backups somewhere else. |
 | `--only TEXT` | Only process tracks whose path contains TEXT. |
 | `FILE_OR_FOLDER ...` | Only these files, or the tracks inside these folders. |
-| `--ask` | After the dry run, ask whether to write (`djay2serato.cmd` uses this). |
+| `--ask` | After the dry run, ask whether to write. |
+| `--gui` | Open the window. |
 
 ## Notes
 
