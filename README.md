@@ -33,17 +33,25 @@ files in Serato's own format.
 
 ## Install
 
-You need **Windows** and **Python 3.10 or newer** from
-[python.org](https://www.python.org/downloads/) (tick *Add python.exe to PATH*).
+**Option 1: the app (easiest, no Python needed)**
 
-**Option 1: download the ZIP (easiest)**
+1. Download **`djay2serato.exe`** from the
+   [latest release](https://github.com/2080216/djay2serato/releases/latest).
+2. Put it somewhere it can stay, for example `Documents\djay2serato\`, and double-click it.
+3. The app isn't code-signed, so Windows may show *"Windows protected your PC"* the first
+   time: choose **More info → Run anyway**.
+
+**Option 2: download the ZIP (needs Python)**
+
+You need **Python 3.10 or newer** from [python.org](https://www.python.org/downloads/)
+(tick *Add python.exe to PATH*).
 
 1. On GitHub, choose **Code → Download ZIP** and unzip it somewhere it can stay,
    for example `Documents\djay2serato`.
 2. Double-click **`djay2serato.cmd`**. The first time, it installs the one thing it
    needs (`mutagen`); then the window opens.
 
-**Option 2: pip**
+**Option 3: pip (needs Python)**
 
 ```powershell
 pip install git+https://github.com/2080216/djay2serato
@@ -53,7 +61,7 @@ Then start the window with `djay2serato-gui`, or use `djay2serato` in a terminal
 
 ## The app
 
-1. Open it (double-click `djay2serato.cmd`). It reads your djay library and checks every
+1. Open it (double-click `djay2serato.exe`, or `djay2serato.cmd`). It reads your djay library and checks every
    file. The top line says how many tracks need updating.
 2. **Needs update** tracks have cues, BPM or key in djay that the file doesn't have yet.
    The *Will write* column sums it up; click a track to see every cue it will write.
@@ -74,11 +82,11 @@ In the app, choose **Right-click menu → Add "Write djay info to file"**. Then 
 MP3/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
 the app opens with just those tracks. On Windows 11 it's under **Show more options**
 (or Shift+right-click). It only adds entries for your Windows user (no admin rights);
-remove it from the same menu. If you move the djay2serato folder, add it again.
+remove it from the same menu. If you move `djay2serato.exe` or the djay2serato folder, add it again.
 
 ### Drag and drop
 
-Drop music files or folders on `djay2serato.cmd` (or a desktop shortcut to it) to open
+Drop music files or folders on `djay2serato.exe` or `djay2serato.cmd` (or a desktop shortcut) to open
 the app with just those tracks.
 
 ## Use from a terminal
@@ -129,6 +137,16 @@ With the ZIP, use `py -m djay2serato` from the unzipped folder in place of `djay
 
 Copy files back from `Music\djay2serato backups\<date time>\`. The folders there
 mirror the original drive and path.
+
+## Building the exe
+
+```powershell
+py -m pip install pyinstaller "mutagen>=1.47"
+powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
+```
+
+This makes `dist\djay2serato.exe`: one file with Python and mutagen inside, which opens
+the window. `packaging\make_icon.py` redraws the icon.
 
 ## Disclaimer
 

@@ -67,6 +67,12 @@ class App(tk.Tk):
         self.sort_col, self.sort_rev = None, False
 
         self.title(APP_TITLE)
+        icon = _icon_path()
+        if icon:
+            try:
+                self.iconbitmap(default=icon)
+            except tk.TclError:
+                pass
         self.k = max(1.0, self.winfo_fpixels("1i") / 96)     # display scaling (125%, 150% ...)
         self.geometry(f"{self._px(1100)}x{self._px(680)}")
         self.minsize(self._px(760), self._px(460))
@@ -531,10 +537,21 @@ def main(paths=None, db=djay.DEFAULT_DB, backup_dir=sync.DEFAULT_BACKUP_DIR, fro
     return 0
 
 
-def cli() -> int:
-    args = sys.argv[1:]
-    from_menu = "--from-menu" in args
-    return main([a for a in args if a != "--from-menu"], from_menu=from_menu)
+def cli(argv=None) -> int:
+    import argparse
+    p = argparse.ArgumentParser(prog="djay2serato-gui", add_help=False)
+    p.add_argument("--from-menu", action="store_true")
+    p.add_argument("--db", default=djay.DEFAULT_DB)
+    p.add_argument("--backup-dir", default=sync.DEFAULT_BACKUP_DIR)
+    p.add_argument("paths", nargs="*")
+    a, _ = p.parse_known_args(argv)
+    return main(a.paths, db=a.db, backup_dir=a.backup_dir, from_menu=a.from_menu)
+
+
+def _icon_path() -> str | None:
+    base = getattr(sys, "_MEIPASS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packaging"))
+    p = os.path.join(base, "djay2serato.ico")
+    return p if os.path.exists(p) else None
 
 
 if __name__ == "__main__":
