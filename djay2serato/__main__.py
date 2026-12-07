@@ -97,15 +97,77 @@ def main(argv=None) -> int:
     p.add_argument("--no-key", action="store_true", help="do not write key")
     p.add_argument("--only", metavar="TEXT", help="only tracks whose path contains TEXT")
     p.add_argument("--quiet", action="store_true", help="hide tracks with nothing to do")
+    p.add_argument("--ask", action="store_true",
+                   help="after the dry run, ask whether to write the changes (djay2serato.cmd uses this)")
     p.add_argument("--version", action="version", version=__version__)
+    p.add_argument("paths", nargs="*", metavar="FILE_OR_FOLDER",
+                   help="only these music files, or tracks inside these folders "
+                        "(what you get by dropping them on djay2serato.cmd)")
     args = p.parse_args(argv)
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    tracks = djay.load_tracks(args.db)
-    if args.only:
-        tracks = [t for t in tracks if t.path and args.only.lower() in t.path.lower()]
+    try:
+        tracks = djay.load_tracks(args.db)
+    except FileNotFoundError as e:
+        print(f"{e}\nIs djay Pro installed? Use --db to point at MediaLibrary.db.")
+        return 2
+    tracks = select(tracks, args.only, args.paths)
+    if args.paths and not tracks:
+        print("None of the dropped files or folders are in the djay library.")
+        return 0
+
+    code, counts = run(tracks, args)
+    if args.ask and not args.apply and counts["changed"]:
+        if _confirm(f"\nWrite these changes to {counts['changed']} file(s) now? "
+                    "Each file is backed up first. [y/N] "):
+            print()
+            args.apply = True
+            code, counts = run(tracks, args)
+        else:
+            print("Nothing written.")
+    return code
+
+
+def _norm(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def select(tracks: list[djay.Track], only: str | None = None,
+           paths: list[str] | None = None) -> list[djay.Track]:
+    """Keep tracks whose path contains `only` and that are, or are inside, one of `paths`."""
+    if only:
+        tracks = [t for t in tracks if t.path and only.lower() in t.path.lower()]
+    if paths:
+        roots = [_norm(p) for p in paths]
+        prefixes = [r.rstrip("\\/") + os.sep for r in roots]
+        found, keep = set(), []
+        for t in tracks:
+            if not t.path:
+                continue
+            tp = _norm(t.path)
+            if tp in roots or any(tp.startswith(px) for px in prefixes):
+                keep.append(t)
+                found.add(tp)
+        for p, r in zip(paths, roots):
+            if os.path.isfile(r) and r not in found:
+                print(f"NOT IN DJAY  {os.path.abspath(p)}")
+        tracks = keep
+    return tracks
+
+
+def _confirm(prompt: str) -> bool:
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def run(tracks: list[djay.Track], args) -> tuple[int, dict]:
+    """Dry run, or write when args.apply. Returns (exit code, counts)."""
     print(f"djay library: {len(tracks)} tracks"
           f"{'' if args.apply else '   (DRY RUN - nothing is written; add --apply to write)'}\n")
 
@@ -167,7 +229,7 @@ def main(argv=None) -> int:
         print(f"Backups: {backup_root}")
     if args.apply and counts["changed"]:
         print("In Serato: select the tracks, then Files > Rescan ID3 Tags (or re-add them) to load the new data.")
-    return 1 if counts["failed"] else 0
+    return (1 if counts["failed"] else 0), counts
 
 
 def _verify(path: str, write: dict) -> None:

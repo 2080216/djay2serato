@@ -48,14 +48,31 @@ Then run `djay2serato` from any terminal.
 
 1. On GitHub, choose **Code → Download ZIP** and unzip it anywhere.
 2. Double-click `djay2serato.cmd`. The first run installs the one dependency
-   (`mutagen`) and then shows a dry run.
+   (`mutagen`), shows a dry run and asks before writing. Or drop files on it (below).
 
-## Use
+## Drag and drop
+
+Select music files or folders in File Explorer and **drop them on `djay2serato.cmd`**.
+A window opens that:
+
+1. shows what would change for just those tracks (folders include their subfolders),
+2. asks `Write these changes ... [y/N]`: type `y` and Enter to write, or anything
+   else to leave the files alone,
+3. backs up each file before writing, and waits for a key before closing.
+
+Double-click `djay2serato.cmd` with nothing dropped on it to do the same for your
+whole djay library. Dropped files that djay doesn't know are listed as `NOT IN DJAY`.
+
+Tip: right-click `djay2serato.cmd` → **Show more options → Send to → Desktop (create
+shortcut)**. You can drop files on the shortcut too.
+
+## Use from a terminal
 
 ```powershell
 djay2serato                       # dry run: show what would change
 djay2serato --apply               # write it
 djay2serato --only "Miles On It" --apply   # just one track
+djay2serato "M:\Music\New crate"  # just the tracks in a folder (and its subfolders)
 djay2serato --help
 ```
 
@@ -78,6 +95,8 @@ remove and re-add them) so Serato loads the new data.
 | `--db PATH` | Use a different djay `MediaLibrary.db`. |
 | `--backup-dir DIR` | Put backups somewhere else. |
 | `--only TEXT` | Only process tracks whose path contains TEXT. |
+| `FILE_OR_FOLDER ...` | Only these files, or the tracks inside these folders. |
+| `--ask` | After the dry run, ask whether to write (`djay2serato.cmd` uses this). |
 
 ## Notes
 
