@@ -25,6 +25,10 @@ files in Serato's own format.
 - **Merges with Serato.** djay cues replace Serato cues in the same slot. Other Serato
   cues, loops, flips, track colour and BPM lock stay as they are. You can also choose to
   replace all Serato cues, or not copy cues at all.
+- **Cue names come along.** The name you give a cue in djay (for example "Pre-Chorus")
+  becomes the cue's name in Serato. Renaming a cue in djay updates it on the next run. A
+  djay cue with no name keeps the name Serato already has for that slot. The app shows
+  every cue name before it writes anything.
 - **Checks each write.** It re-reads every file after writing it and reports any mismatch.
 - **Leaves audio alone.** It only changes tags; the audio data stays byte-for-byte the same.
 

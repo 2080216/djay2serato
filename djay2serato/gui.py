@@ -43,9 +43,18 @@ def summary(r: sync.Result) -> str:
     if r.status != sync.CHANGE or not r.write:
         return ""
     parts = []
-    n = sum(1 for c in r.changes if c.startswith("  cue"))
-    if n:
-        parts.append(f"{n} cue{'s' if n > 1 else ''}")
+    cues = r.new_cues
+    if cues:
+        named = [f'"{c.name}"' for c in cues if c.name.strip()]
+        if len(cues) == 1:
+            parts.append(f"cue {cues[0].slot + 1} {named[0]}" if named else f"cue {cues[0].slot + 1}")
+        else:
+            text = f"{len(cues)} cues"
+            if named:
+                text += " (" + ", ".join(named[:3]) + (", ..." if len(named) > 3 else "") + ")"
+            parts.append(text)
+    elif any(c.startswith("  cue") for c in r.changes):
+        parts.append("remove cues")
     if r.write["bpm"] is not None:
         parts.append(f"BPM {tags._bpm_text(r.write['bpm'])}")
     if r.write["key"]:
@@ -152,14 +161,17 @@ class App(tk.Tk):
         self.tree.tag_configure("written", foreground="#1b7f2a")
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.on_select())
         self.tree.bind("<Double-1>", lambda e: self.write_selected())
-        body.add(table, weight=4)
+        body.add(table, weight=3)
 
         detail = ttk.LabelFrame(body, text="Selected track", padding=6)
-        self.details = tk.Text(detail, height=7, wrap="word", relief="flat", font=("Consolas", 10),
+        self.details = tk.Text(detail, height=10, wrap="word", relief="flat", font=("Consolas", 10),
                                background=self.cget("background"))
-        self.details.pack(fill="both", expand=True)
+        dsb = ttk.Scrollbar(detail, orient="vertical", command=self.details.yview)
+        self.details.configure(yscrollcommand=dsb.set)
+        dsb.pack(side="right", fill="y")
+        self.details.pack(side="left", fill="both", expand=True)
         self.details.configure(state="disabled")
-        body.add(detail, weight=1)
+        body.add(detail, weight=2)
 
         opts = ttk.Frame(self, padding=(10, 6, 10, 0))
         opts.pack(fill="x")
@@ -388,6 +400,10 @@ class App(tk.Tk):
             if r.error:
                 lines.append(r.error)
             lines += [c.strip() for c in r.changes]
+            if t.cues:
+                lines += ["", "Hot cues in djay (slot, time, name):"]
+                lines += [f"  {c.slot + 1}  {sync.fmt_time(int(round(c.time * 1000)))}  "
+                          f"{c.name if c.name.strip() else '(no name)'}" for c in t.cues]
         elif len(sel) > 1:
             lines.append(f"{len(sel)} tracks selected, {len(self._selected_changes())} of them need updating.")
         else:

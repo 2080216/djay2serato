@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from djay2serato import gui, shell_menu, sync
+from djay2serato import gui, serato, shell_menu, sync
 from djay2serato.djay import Track
 
 
@@ -11,8 +11,14 @@ class SummaryTest(unittest.TestCase):
     def test_change_summary(self):
         r = sync.Result(Track("1", "a.mp3"), sync.CHANGE,
                         ["  cue 1: add 0:01.000 #CC0000 ''", "  cue 2: add 0:02.000 #CC8800 ''", "  BPM: (none) -> 128"],
-                        {"entries": [], "bpm": 128.0, "key": "Am"})
+                        {"entries": [], "bpm": 128.0, "key": "Am"},
+                        new_cues=[serato.SeratoCue(0, 1000, "#CC0000", ""), serato.SeratoCue(1, 2000, "#CC8800", "")])
         self.assertEqual(gui.summary(r), "2 cues, BPM 128, key Am")
+
+    def test_single_named_cue(self):
+        r = sync.Result(Track("1", "a.mp3"), sync.CHANGE, ["  cue 8: add"], {"entries": [], "bpm": None, "key": None},
+                        new_cues=[serato.SeratoCue(7, 132979, "#CC00CC", "Pre-Chorus")])
+        self.assertEqual(gui.summary(r), 'cue 8 "Pre-Chorus"')
 
     def test_up_to_date_has_no_summary(self):
         self.assertEqual(gui.summary(sync.Result(Track("1", "a.mp3"), sync.SAME)), "")

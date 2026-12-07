@@ -35,6 +35,7 @@ class Result:
     changes: list[str] = field(default_factory=list)
     write: dict | None = None
     error: str = ""
+    new_cues: list = field(default_factory=list)   # Serato cues that will be added or changed
 
 
 def fmt_time(ms: int) -> str:
@@ -57,7 +58,10 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
             old = current.get(c.slot)
             if c.time < 0.0005 and old and old.ms <= ms:
                 ms = old.ms     # djay clamped a cue near the start to 0:00; keep Serato's
-            new[c.slot] = serato.SeratoCue(c.slot, ms, c.color, c.name)
+            name = c.name
+            if not name.strip() and old and opts.cues == "merge":
+                name = old.name     # djay cue has no name: keep the one Serato has
+            new[c.slot] = serato.SeratoCue(c.slot, ms, c.color, name)
         for slot in sorted(set(current) | set(new)):
             old, nw = current.get(slot), new.get(slot)
             if old and nw and abs(old.ms - nw.ms) <= 1 and old.color == nw.color and old.name == nw.name:
@@ -101,12 +105,17 @@ def analyze(track: djay.Track, opts) -> Result:
     if not tags.supported(track.path):
         return Result(track, UNSUPPORTED)
     try:
-        changes, write = plan(track, tags.read(track.path), opts)
+        ft = tags.read(track.path)
+        changes, write = plan(track, ft, opts)
     except Exception as e:  # unreadable tags
         return Result(track, ERROR, error=str(e))
     if all(v is None for v in write.values()):
         return Result(track, SAME, changes)
-    return Result(track, CHANGE, changes, write)
+    new_cues = []
+    if write["entries"] is not None:
+        before, after = serato.cues(ft.entries), serato.cues(write["entries"])
+        new_cues = [c for s, c in sorted(after.items()) if before.get(s) != c]
+    return Result(track, CHANGE, changes, write, new_cues=new_cues)
 
 
 def new_backup_root(backup_dir: str = DEFAULT_BACKUP_DIR) -> str:
