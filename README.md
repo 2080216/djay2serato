@@ -44,6 +44,8 @@ files in Serato's own format.
 2. Put it somewhere it can stay, for example `Documents\djay2serato\`, and double-click it.
 3. The app isn't code-signed, so Windows may show *"Windows protected your PC"* the first
    time: choose **More info → Run anyway**.
+4. The first time it opens, it offers to add a **djay2serato** shortcut to your Desktop
+   and Start menu. Say yes, and from then on open it from there.
 
 **Option 2: download the ZIP (needs Python)**
 
@@ -78,7 +80,8 @@ Then start the window with `djay2serato-gui`, or use `djay2serato` in a terminal
 
 Options at the bottom: how to combine cues with Serato's, whether to write BPM and key,
 and whether to replace BPM/key the file already has. **File → Open backups folder**
-shows the backups.
+shows the backups. **File → Add shortcuts to Desktop and Start menu** (re)creates the
+shortcuts, for example after you move the app.
 
 ### Right-click menu
 

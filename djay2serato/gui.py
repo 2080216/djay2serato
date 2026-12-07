@@ -18,7 +18,7 @@ if __package__ in (None, ""):        # run as a script (right-click menu, ZIP do
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from djay2serato import __version__, djay, shell_menu, sync, tags
+from djay2serato import __version__, djay, shell_menu, shortcuts, sync, tags
 
 APP_TITLE = "djay2serato: djay Pro to Serato DJ"
 
@@ -103,6 +103,7 @@ class App(tk.Tk):
         m_file.add_command(label="Reload djay library", command=self.reload, accelerator="F5")
         m_file.add_command(label="Show whole library", command=self.show_all_library)
         m_file.add_command(label="Open backups folder", command=self.open_backups)
+        m_file.add_command(label="Add shortcuts to Desktop and Start menu", command=self.make_shortcuts)
         m_file.add_separator()
         m_file.add_command(label="Exit", command=self.destroy)
         menubar.add_cascade(label="File", menu=m_file)
@@ -229,6 +230,9 @@ class App(tk.Tk):
 
     def _ev_loaded(self, data):
         self.tracks, self.results, self.unknown = data
+        if not getattr(self, "_offered", False):
+            self._offered = True
+            self.after(300, self.offer_shortcuts)
         self.refresh()
 
     def _ev_row(self, data):
@@ -450,6 +454,29 @@ class App(tk.Tk):
     def open_backups(self):
         os.makedirs(self.backup_dir, exist_ok=True)
         os.startfile(self.backup_dir)
+
+    def offer_shortcuts(self):
+        """First run only: offer to put the app on the Desktop and in the Start menu."""
+        settings = shortcuts.load_settings()
+        if settings.get("shortcut_offered") or shortcuts.desktop_shortcut_exists():
+            return
+        settings["shortcut_offered"] = True
+        try:
+            shortcuts.save_settings(settings)
+        except OSError:
+            pass
+        if messagebox.askyesno("Shortcuts", "Add a djay2serato shortcut to your Desktop and Start menu?\n\n"
+                               "You can also do this later from File > Add shortcuts.", parent=self):
+            self.make_shortcuts()
+
+    def make_shortcuts(self):
+        try:
+            made = shortcuts.create()
+        except OSError as e:
+            messagebox.showerror("Shortcuts", f"Could not create the shortcuts: {e}", parent=self)
+            return
+        messagebox.showinfo("Shortcuts", "Added:\n" + "\n".join(made) +
+                            "\n\nIf you move djay2serato later, add them again from the File menu.", parent=self)
 
     def install_menu(self):
         try:
