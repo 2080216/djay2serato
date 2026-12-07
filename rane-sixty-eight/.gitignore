@@ -1,0 +1,6 @@
+# Machine-specific backups, logs and test output
+*.reg
+*.log
+*.txt
+sixty_eight_midi.json
+sixty_eight_midi.json.tmp
