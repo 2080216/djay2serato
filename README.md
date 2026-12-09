@@ -101,8 +101,8 @@ the app with just those tracks.
 ```powershell
 djay2serato                       # dry run: show what would change
 djay2serato --apply               # write it
-djay2serato --only "Miles On It" --apply   # just one track
-djay2serato "M:\Music\New crate"  # just the tracks in a folder (and its subfolders)
+djay2serato --only "Song Title" --apply    # just one track
+djay2serato "D:\Music\New crate"  # just the tracks in a folder (and its subfolders)
 djay2serato --gui                 # open the window
 djay2serato --help
 ```
