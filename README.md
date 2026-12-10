@@ -22,8 +22,12 @@ tag format isn't documented, and raw `.aac` files, where Serato keeps cues in it
 
 - **See before you write.** The app lists every track and shows exactly what it would
   write. Nothing changes until you press **Write** and confirm.
-- **Backups.** Every file is copied to `Music\djay2serato backups\<date time>\` before
-  it is changed.
+- **Backups.** Before a file is changed, its original tags (a few KB) are saved to
+  `Music\djay2serato backups\<date time>\tags-backup.json`. **File → Undo a write**
+  (or `--restore <that folder>`) puts them back. Tick *Also keep full copies of the files*
+  (`--full-backup`) to copy each whole file as well; that needs as much free space as the
+  files. If a write fails, the file is put back as it was, and nothing is written when the
+  disk is too full.
 - **djay is never touched.** The library is copied to a temp folder and read from there.
 - **Merges with Serato.** djay cues replace Serato cues in the same slot. Other Serato
   cues, loops, flips, track colour and BPM lock stay as they are. You can also choose to

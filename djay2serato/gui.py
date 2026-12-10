@@ -105,6 +105,7 @@ class App(tk.Tk):
         m_file.add_command(label="Reload djay library", command=self.reload, accelerator="F5")
         m_file.add_command(label="Show whole library", command=self.show_all_library)
         m_file.add_command(label="Open backups folder", command=self.open_backups)
+        m_file.add_command(label="Undo a write (restore tags from a backup)...", command=self.undo_write)
         m_file.add_command(label="Add shortcuts to Desktop and Start menu", command=self.make_shortcuts)
         m_file.add_separator()
         m_file.add_command(label="Exit", command=self.destroy)
@@ -187,9 +188,12 @@ class App(tk.Tk):
         self.write_bpm = tk.BooleanVar(value=True)
         self.write_key = tk.BooleanVar(value=True)
         self.overwrite = tk.BooleanVar(value=False)
+        self.full_backup = tk.BooleanVar(value=False)
         for text, var in (("Write BPM", self.write_bpm), ("Write key", self.write_key),
                           ("Replace BPM/key the file already has", self.overwrite)):
             ttk.Checkbutton(opts, text=text, variable=var, command=self.reanalyze).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(opts, text="Also keep full copies of the files", variable=self.full_backup
+                        ).pack(side="left", padx=(0, 14))
 
         bottom = ttk.Frame(self, padding=10)
         bottom.pack(fill="x")
@@ -250,12 +254,18 @@ class App(tk.Tk):
         self.refresh()
         msg = f"{ok} file(s) updated."
         if failed:
-            msg += f"\n{failed} file(s) failed. Their originals are in the backup folder."
+            msg += (f"\n{failed} file(s) failed (see Show: Problems). A file that failed was put back "
+                    "as it was.")
         if ok:
             msg += ("\n\nIn Serato DJ, select these tracks and choose Files > Rescan ID3 Tags "
                     "(or remove and re-add them) to see the new cues, BPM and key."
-                    f"\n\nBackups: {backup_root}")
+                    f"\n\nOriginal tags saved in: {backup_root}\n(File > Undo a write puts them back.)")
         (messagebox.showwarning if failed else messagebox.showinfo)("Done", msg, parent=self)
+
+    def _ev_undo_done(self, data):
+        msg, failed = data
+        (messagebox.showwarning if failed else messagebox.showinfo)("Undo", msg, parent=self)
+        self.after(100, self.reload)
 
     def _ev_error(self, text):
         messagebox.showerror("Error", text, parent=self)
@@ -432,11 +442,14 @@ class App(tk.Tk):
         if not messagebox.askyesno(
                 "Write to files",
                 f"Write djay's cues, BPM and key into {n} file{'s' if n > 1 else ''}?\n\n"
-                f"Each file is copied to\n{self.backup_dir}\nbefore it is changed.", icon="warning", parent=self):
+                + (f"Each file is copied to\n{self.backup_dir}\nbefore it is changed (needs as much free space "
+                   "as the files)." if self.full_backup.get() else
+                   f"The original tags are saved in\n{self.backup_dir}\nfirst, so File > Undo a write "
+                   "can put them back."), icon="warning", parent=self):
             return
-        self._run_bg(self._write_bg, idxs)
+        self._run_bg(self._write_bg, idxs, self.full_backup.get())
 
-    def _write_bg(self, idxs):
+    def _write_bg(self, idxs, full_backup=False):
         backup_root = sync.new_backup_root(self.backup_dir)
         ok = failed = 0
         for k, i in enumerate(idxs):
@@ -444,7 +457,7 @@ class App(tk.Tk):
             self.events.put(("progress", (k, len(idxs), f"Writing {k + 1}/{len(idxs)}: "
                                                         f"{os.path.basename(r.track.path)}")))
             try:
-                sync.write_track(r.track.path, r.write, backup_root)
+                sync.write_track(r.track.path, r.write, backup_root, full_backup=full_backup)
                 ok += 1
                 self.events.put(("row", (i, "written", "")))
             except Exception as e:
@@ -452,6 +465,30 @@ class App(tk.Tk):
                 self.events.put(("row", (i, "failed", f"Write failed: {e}")))
         self.events.put(("progress", (len(idxs), len(idxs), f"Done: {ok} written, {failed} failed")))
         self.events.put(("done_writing", (ok, failed, backup_root)))
+
+    def undo_write(self):
+        if self.busy:
+            return
+        from tkinter import filedialog
+        os.makedirs(self.backup_dir, exist_ok=True)
+        folder = filedialog.askdirectory(parent=self, initialdir=self.backup_dir, mustexist=True,
+                                         title="Choose the backup folder (date and time) of the write to undo")
+        if not folder:
+            return
+        if not os.path.exists(os.path.join(folder, sync.TAG_BACKUP)):
+            messagebox.showerror("Undo", f"That folder has no {sync.TAG_BACKUP}. Pick one of the dated "
+                                 "folders inside the backups folder.", parent=self)
+            return
+        n = len(sync.load_tag_backup(folder))
+        if messagebox.askyesno("Undo", f"Put back the original tags of {n} file(s) from\n{folder}?", parent=self):
+            self._run_bg(self._undo_bg, folder)
+
+    def _undo_bg(self, folder):
+        ok, failed = sync.restore_tags(folder, lambda k, n, p: self.events.put(
+            ("progress", (k, n, f"Restoring {k + 1}/{n}: {os.path.basename(p)}"))))
+        msg = f"{ok} file(s) restored." + (f"\n{len(failed)} failed:\n" + "\n".join(failed[:10]) if failed else "")
+        self.events.put(("progress", (1, 1, f"Undo: {ok} restored, {len(failed)} failed")))
+        self.events.put(("undo_done", (msg, bool(failed))))
 
     def open_backups(self):
         os.makedirs(self.backup_dir, exist_ok=True)
@@ -518,7 +555,7 @@ class App(tk.Tk):
             "Click one to see exactly what will be written.\n"
             "2. Select tracks and press Write selected, or Write all.\n"
             "3. In Serato DJ, select the tracks and choose Files > Rescan ID3 Tags.\n\n"
-            "Every file is backed up before it is changed (File > Open backups folder). "
+            "The original tags are saved before a file is changed (File > Undo a write). "
             "Only tags change; the audio stays the same. djay's own library is only read."), parent=self)
 
     def _on_error(self, exc, val, tb):

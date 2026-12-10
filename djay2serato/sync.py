@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -134,14 +135,94 @@ def backup_path(backup_root: str, path: str) -> str:
                         rest.lstrip("\\/"))
 
 
-def write_track(path: str, write: dict, backup_root: str) -> str:
-    """Back up the file, write the tags, re-read to check. Returns the backup path."""
-    dest = backup_path(backup_root, path)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copy2(path, dest)
-    tags.write(path, write["entries"], write["bpm"], write["key"])
-    verify(path, write)
+TAG_BACKUP = "tags-backup.json"
+
+
+def write_track(path: str, write: dict, backup_root: str, full_backup: bool = False) -> str:
+    """Back up, write the tags, re-read to check. Returns where the backup is.
+
+    The original tags always go into <backup_root>/tags-backup.json (a few KB per file;
+    restore_tags() undoes the write from it). full_backup also copies the whole file.
+    """
+    check_space(backup_root, (os.path.getsize(path) if full_backup else 0) + SPACE_MARGIN,
+                "the backup", backup_root)
+    check_space(os.path.dirname(path) or ".", SPACE_MARGIN, "the new tags", backup_root)
+    snap = tags.snapshot(path)
+    _save_tag_backup(backup_root, path, snap)
+    dest = os.path.join(backup_root, TAG_BACKUP)
+    if full_backup:
+        dest = backup_path(backup_root, path)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest)
+    try:
+        tags.write(path, write["entries"], write["bpm"], write["key"])
+        verify(path, write)
+    except Exception as e:
+        try:                                 # never leave a half-written file behind
+            if full_backup:
+                shutil.copy2(dest, path)
+            else:
+                tags.restore(path, snap)
+        except Exception:
+            raise RuntimeError(f"{e} (the original is in {dest})") from e
+        raise RuntimeError(f"{e} (the file was put back as it was)") from e
     return dest
+
+
+def _save_tag_backup(backup_root: str, path: str, snap: dict) -> None:
+    os.makedirs(backup_root, exist_ok=True)
+    file = os.path.join(backup_root, TAG_BACKUP)
+    data = load_tag_backup(backup_root)
+    data.setdefault(os.path.abspath(path), snap)          # keep the first (oldest) state
+    tmp = file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, file)
+
+
+def load_tag_backup(backup_root: str) -> dict:
+    try:
+        with open(os.path.join(backup_root, TAG_BACKUP), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def restore_tags(backup_root: str, progress=None) -> tuple[int, list[str]]:
+    """Undo a write: put back the tags saved in <backup_root>/tags-backup.json.
+    Returns (files restored, ["path: error", ...])."""
+    data = load_tag_backup(backup_root)
+    if not data:
+        raise FileNotFoundError(f"No {TAG_BACKUP} in {backup_root}")
+    ok, failed = 0, []
+    for n, (path, snap) in enumerate(data.items()):
+        if progress:
+            progress(n, len(data), path)
+        try:
+            tags.restore(path, snap)
+            ok += 1
+        except Exception as e:
+            failed.append(f"{path}: {e}")
+    return ok, failed
+
+
+SPACE_MARGIN = 20 * 1024 * 1024
+
+
+def check_space(folder: str, needed: int, what: str, backup_root: str = "") -> None:
+    """Fail before touching the file when the disk is too full."""
+    probe = folder
+    while probe and not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    try:
+        free = shutil.disk_usage(probe or ".").free
+    except OSError:
+        return
+    if free < needed:
+        where = os.path.dirname(backup_root) if backup_root else ""
+        hint = f" Old backups you no longer need can be deleted from {where}." if where else ""
+        raise OSError(f"Not enough disk space for {what}: needs {needed // 2**20} MB, "
+                      f"{free // 2**20} MB free.{hint}")
 
 
 def verify(path: str, write: dict) -> None:

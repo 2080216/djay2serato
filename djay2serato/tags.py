@@ -1,6 +1,7 @@
 """Read and write the tags Serato uses, in MP3, WAV and AIFF (ID3), MP4/M4A and FLAC files."""
 from __future__ import annotations
 
+import base64
 import os
 from dataclasses import dataclass, field
 
@@ -165,3 +166,103 @@ def mp3_has_gapless_header(path: str) -> bool:
 
 def _bpm_text(bpm: float) -> str:
     return str(int(round(bpm))) if abs(bpm - round(bpm)) < 0.005 else f"{bpm:.2f}"
+
+
+# --- tag-only backups --------------------------------------------------------
+# A snapshot holds just the tags djay2serato changes, in JSON-friendly form, so a write
+# can be undone without keeping a copy of the whole audio file.
+
+def _b64(data) -> str | None:
+    return None if data is None else base64.b64encode(bytes(data)).decode("ascii")
+
+
+def _unb64(text) -> bytes | None:
+    return None if text is None else base64.b64decode(text)
+
+
+def snapshot(path: str) -> dict:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".mp3" or ext in CHUNK_ID3:
+        t = _open_id3(path)[0]
+        if t is None:
+            return {"kind": "id3", "markers2": None, "markers1": None, "bpm": None, "key": None}
+        m2, m1 = t.getall("GEOB:Serato Markers2"), t.getall("GEOB:Serato Markers_")
+        bpm, key = t.get("TBPM"), t.get("TKEY")
+        return {"kind": "id3", "markers2": _b64(m2[0].data) if m2 else None,
+                "markers1": _b64(m1[0].data) if m1 else None,
+                "bpm": list(bpm.text) if bpm else None, "key": list(key.text) if key else None}
+    if ext in MP4_EXT:
+        tags = MP4(path).tags or {}
+        return {"kind": "mp4",
+                "markers2": _b64(tags[_MP4_MARKERS][0]) if _MP4_MARKERS in tags else None,
+                "bpm": list(tags["tmpo"]) if "tmpo" in tags else None,
+                "key": _b64(tags[_MP4_KEY][0]) if _MP4_KEY in tags else None}
+    if ext == ".flac":
+        tags = FLAC(path).tags
+        get = (lambda k: list(tags[k]) if tags is not None and k in tags else None)
+        return {"kind": "flac", "markers2": get(_FLAC_MARKERS), "bpm": get(_FLAC_BPM), "key": get(_FLAC_KEY)}
+    raise ValueError(f"unsupported file type: {ext}")
+
+
+def restore(path: str, snap: dict) -> None:
+    """Put the tags from snapshot() back exactly (a tag that was absent is removed)."""
+    kind = snap["kind"]
+    if kind == "id3":
+        t, audio = _open_id3(path)
+        if t is None:
+            t = ID3()
+            if audio is not None:
+                audio.add_tags()
+                t = audio.tags
+        for desc, key in (("Serato Markers2", "markers2"), ("Serato Markers_", "markers1")):
+            t.delall("GEOB:" + desc)
+            if snap[key] is not None:
+                t.add(GEOB(encoding=0, mime="application/octet-stream", desc=desc, data=_unb64(snap[key])))
+        for frame, key in ((TBPM, "bpm"), (TKEY, "key")):
+            t.delall(frame.__name__)
+            if snap[key] is not None:
+                t.add(frame(encoding=3, text=snap[key]))
+        version = t.version[1] if t.version[1] in (3, 4) else 4
+        if audio is None:
+            t.save(path, v2_version=version)
+        else:
+            audio.save(v2_version=version)
+    elif kind == "mp4":
+        m = MP4(path)
+        if m.tags is None:
+            m.add_tags()
+        for k, val in ((_MP4_MARKERS, snap["markers2"]), (_MP4_KEY, snap["key"])):
+            if val is None:
+                m.tags.pop(k, None)
+            else:
+                m.tags[k] = [MP4FreeForm(_unb64(val), dataformat=AtomDataType.UTF8)]
+        if snap["bpm"] is None:
+            m.tags.pop("tmpo", None)
+        else:
+            m.tags["tmpo"] = snap["bpm"]
+        m.save()
+    elif kind == "flac":
+        f = FLAC(path)
+        if f.tags is None:
+            f.add_tags()
+        for k, key in ((_FLAC_MARKERS, "markers2"), (_FLAC_BPM, "bpm"), (_FLAC_KEY, "key")):
+            if snap[key] is None:
+                if k in f.tags:
+                    del f.tags[k]
+            else:
+                f.tags[k] = snap[key]
+        f.save()
+    else:
+        raise ValueError(f"unknown snapshot kind: {kind}")
+
+
+def _open_id3(path: str):
+    """(ID3 tag or None, WAVE/AIFF object or None for MP3)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".mp3":
+        try:
+            return ID3(path), None
+        except ID3NoHeaderError:
+            return None, None
+    audio = CHUNK_ID3[ext](path)
+    return audio.tags, audio

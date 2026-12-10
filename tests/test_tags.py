@@ -134,5 +134,95 @@ class ChunkId3Test(unittest.TestCase):
         self.assertEqual(serato.markers1_cues(tags.read(path).markers1), {0: (1334, "#0000CC")})
 
 
+class TagBackupTest(unittest.TestCase):
+    """Default backups keep only the tags; restore_tags undoes a write exactly."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _check(self, path, make):
+        make(path)
+        cue = serato.SeratoCue(0, 1000, "#CC0000", "Serato")
+        tags.write(path, serato.with_cues([], {0: cue}), 120.0, "1A")          # the file's original tags
+        with open(path, "rb") as f:
+            before = f.read()
+        root = os.path.join(self.tmp.name, "backup-" + os.path.basename(path))
+        t = Track("1", path, cues=[Cue(1, 2.0, "Drop", "#00CC00")], bpm=128.0, key="8A")
+        r = sync.analyze(t, sync.Options(overwrite_tags=True))
+        sync.write_track(path, r.write, root)
+        self.assertEqual(os.listdir(root), [sync.TAG_BACKUP])                    # no copy of the audio
+        self.assertEqual(set(serato.cues(tags.read(path).entries)), {0, 1})
+        self.assertEqual(sync.restore_tags(root), (1, []))
+        got = tags.read(path)
+        self.assertEqual(serato.cues(got.entries), {0: cue})
+        self.assertEqual((got.bpm, got.key), ("120", "1A"))
+        with open(path, "rb") as f:
+            self.assertEqual(len(f.read()), len(before))
+
+    def test_wav(self):
+        self._check(os.path.join(self.tmp.name, "a.wav"), fake_wav)
+
+    def test_aiff(self):
+        self._check(os.path.join(self.tmp.name, "a.aiff"), fake_aiff)
+
+    def test_flac(self):
+        self._check(os.path.join(self.tmp.name, "a.flac"), fake_flac)
+
+    def test_mp3(self):
+        self._check(os.path.join(self.tmp.name, "a.mp3"),
+                    lambda p: open(p, "wb").write(b"\xff\xfb\x90\x00" + b"\x00" * 4000))
+
+    def test_restore_removes_tags_the_file_did_not_have(self):
+        path = os.path.join(self.tmp.name, "b.wav")
+        fake_wav(path)
+        root = os.path.join(self.tmp.name, "bk")
+        t = Track("1", path, cues=[Cue(0, 2.0, "Drop", "#00CC00")], bpm=128.0, key="8A")
+        sync.write_track(path, sync.analyze(t, sync.Options()).write, root)
+        sync.restore_tags(root)
+        got = tags.read(path)
+        self.assertEqual((got.entries, got.bpm, got.key), ([], None, None))
+
+    def test_full_backup_still_copies_the_file(self):
+        path = os.path.join(self.tmp.name, "c.wav")
+        fake_wav(path)
+        root = os.path.join(self.tmp.name, "full")
+        t = Track("1", path, cues=[Cue(0, 2.0, "Drop", "#00CC00")])
+        dest = sync.write_track(path, sync.analyze(t, sync.Options()).write, root, full_backup=True)
+        with open(dest, "rb") as f:
+            self.assertIn(PCM, f.read())
+        self.assertIn(sync.TAG_BACKUP, os.listdir(root))
+
+    def test_failed_write_puts_the_file_back(self):
+        from unittest import mock
+        path = os.path.join(self.tmp.name, "d.wav")
+        fake_wav(path)
+        t = Track("1", path, cues=[Cue(0, 2.0, "Drop", "#00CC00")])
+        w = sync.analyze(t, sync.Options()).write
+        with mock.patch.object(sync, "verify", side_effect=RuntimeError("boom")):
+            with self.assertRaisesRegex(RuntimeError, "put back"):
+                sync.write_track(path, w, os.path.join(self.tmp.name, "bk"))
+        self.assertEqual(tags.read(path).entries, [])
+        with open(path, "rb") as f:
+            self.assertIn(PCM, f.read())
+
+    def test_disk_full_writes_nothing(self):
+        from unittest import mock
+        path = os.path.join(self.tmp.name, "e.wav")
+        fake_wav(path)
+        with open(path, "rb") as f:
+            before = f.read()
+        t = Track("1", path, cues=[Cue(0, 2.0, "Drop", "#00CC00")])
+        w = sync.analyze(t, sync.Options())
+        full = mock.Mock(free=1024)
+        with mock.patch.object(sync.shutil, "disk_usage", return_value=full):
+            with self.assertRaisesRegex(OSError, "Not enough disk space"):
+                sync.write_track(path, w.write, os.path.join(self.tmp.name, "bk"))
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

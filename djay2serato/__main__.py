@@ -1,7 +1,7 @@
 """djay2serato: copy hot cues, BPM and key from djay Pro into the tags Serato DJ reads.
 
 Default is a dry run that only prints what would change. Add --apply to write;
-every file is copied to a backup folder before it is changed.
+each file's original tags are saved to a backup folder first (--restore undoes a write).
 Run without options from djay2serato.cmd, or use --gui, to get the window instead.
 """
 from __future__ import annotations
@@ -20,7 +20,11 @@ def main(argv=None) -> int:
     p.add_argument("--gui", action="store_true", help="open the djay2serato window")
     p.add_argument("--db", default=djay.DEFAULT_DB, help="djay MediaLibrary.db (default: %(default)s)")
     p.add_argument("--backup-dir", default=sync.DEFAULT_BACKUP_DIR,
-                   help="where originals are copied before writing (default: %(default)s)")
+                   help="where original tags are saved before writing (default: %(default)s)")
+    p.add_argument("--full-backup", action="store_true",
+                   help="also copy each whole file to the backup folder (needs as much free space as the files)")
+    p.add_argument("--restore", metavar="BACKUP_FOLDER",
+                   help="undo a write: put back the tags saved in this backup folder, then exit")
     p.add_argument("--cues", choices=["merge", "replace", "skip"], default="merge",
                    help="merge: djay cues replace Serato cues in the same slot, other Serato cues stay (default); "
                         "replace: only djay's cues are kept; skip: leave cues alone")
@@ -48,6 +52,17 @@ def main(argv=None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
+    if args.restore:
+        try:
+            ok, failed = sync.restore_tags(args.restore)
+        except FileNotFoundError as e:
+            print(e)
+            return 2
+        for f in failed:
+            print(f"FAILED  {f}")
+        print(f"{ok} file(s) restored, {len(failed)} failed")
+        return 1 if failed else 0
+
     try:
         tracks = djay.load_tracks(args.db)
     except FileNotFoundError as e:
@@ -61,7 +76,7 @@ def main(argv=None) -> int:
     code, counts = run(tracks, args)
     if args.ask and not args.apply and counts["changed"]:
         if _confirm(f"\nWrite these changes to {counts['changed']} file(s) now? "
-                    "Each file is backed up first. [y/N] "):
+                    "Original tags are backed up first. [y/N] "):
             print()
             args.apply = True
             code, counts = run(tracks, args)
@@ -121,18 +136,18 @@ def run(tracks: list[djay.Track], args) -> tuple[int, dict]:
             continue
         try:
             backup_root = backup_root or sync.new_backup_root(args.backup_dir)
-            sync.write_track(t.path, r.write, backup_root)
+            sync.write_track(t.path, r.write, backup_root, full_backup=args.full_backup)
             counts["changed"] += 1
         except Exception as e:
             counts["failed"] += 1
-            print(f"  FAILED: {e}  (original is in the backup folder)")
+            print(f"  FAILED: {e}")
 
     print()
     verb = "written" if args.apply else "to change"
     print(f"{counts['changed']} {verb}, {counts['same']} already up to date, "
           f"{counts['missing']} missing, {counts['unsupported']} unsupported, {counts['failed']} failed")
     if backup_root:
-        print(f"Backups: {backup_root}")
+        print(f"Backups: {backup_root}   (undo with --restore \"{backup_root}\")")
     if args.apply and counts["changed"]:
         print("In Serato: select the tracks, then Files > Rescan ID3 Tags (or re-add them) to load the new data.")
     return (1 if counts["failed"] else 0), counts
