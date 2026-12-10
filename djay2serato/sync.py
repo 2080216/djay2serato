@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import shutil
+import time
 from dataclasses import dataclass, field
 
 from . import djay, serato, tags
@@ -194,10 +195,24 @@ def _save_tag_backup(backup_root: str, path: str, snap: dict) -> None:
     file = os.path.join(backup_root, TAG_BACKUP)
     data = load_tag_backup(backup_root)
     data.setdefault(os.path.abspath(path), snap)          # keep the first (oldest) state
+    text = json.dumps(data, indent=1)
     tmp = file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, file)
+        f.write(text)
+    # On Windows a virus scanner, the search indexer or OneDrive can hold the file open
+    # for a moment right after it is written; that makes the rename fail with "Access is denied".
+    for attempt in range(10):
+        try:
+            os.replace(tmp, file)
+            return
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    with open(file, "w", encoding="utf-8") as f:      # last resort: write it in place
+        f.write(text)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
 
 
 def load_tag_backup(backup_root: str) -> dict:

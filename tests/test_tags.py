@@ -261,6 +261,30 @@ class TagBackupTest(unittest.TestCase):
         self.assertEqual(os.listdir(new), [sync.TAG_BACKUP])
         self.assertEqual(sync.backup_copies(backups)[0], 0)
 
+    def test_locked_backup_file_is_retried(self):
+        from unittest import mock
+        path = os.path.join(self.tmp.name, "g.wav")
+        fake_wav(path)
+        root = os.path.join(self.tmp.name, "bk")
+        real = os.replace
+        calls = []
+
+        def flaky(a, b):
+            calls.append(a)
+            if len(calls) < 3:
+                raise PermissionError(5, "Access is denied")
+            return real(a, b)
+        t = Track("1", path, color="#99FF99")
+        with mock.patch.object(sync.os, "replace", side_effect=flaky), mock.patch.object(sync.time, "sleep"):
+            sync.write_track(path, sync.analyze(t, sync.Options()).write, root)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(os.listdir(root), [sync.TAG_BACKUP])
+        with mock.patch.object(sync.os, "replace", side_effect=PermissionError(5, "denied")), \
+                mock.patch.object(sync.time, "sleep"):
+            sync._save_tag_backup(root, path + "2", {"kind": "id3"})      # falls back to writing in place
+        self.assertEqual(len(sync.load_tag_backup(root)), 2)
+        self.assertEqual(os.listdir(root), [sync.TAG_BACKUP])
+
     def test_failed_write_puts_the_file_back(self):
         from unittest import mock
         path = os.path.join(self.tmp.name, "d.wav")
