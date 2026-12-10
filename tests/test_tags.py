@@ -97,6 +97,42 @@ class ChunkId3Test(unittest.TestCase):
                          {0: "Drop", 1: "Old"})
         self.assertEqual(sync.analyze(t, sync.Options()).status, sync.SAME)
 
+    def test_serato_older_markers_tag_follows_the_cues(self):
+        # Serato reads cues 1-5 from "Serato Markers_" first. A file Serato analysed has one;
+        # here it holds Serato's own cue 1 at 0:00.580 (bytes from a real Serato WAV).
+        from mutagen.id3 import GEOB
+        from mutagen.wave import WAVE
+        m1 = bytes.fromhex("0205 0000000e") + \
+            bytes.fromhex("00 00000444 7f 7f7f7f7f 00 7f7f7f7f7f 06300000 01 00") + \
+            bytes.fromhex("7f7f7f7f7f7f7f7f7f7f 00 7f7f7f7f7f 00000000 00 00") * 4 + \
+            bytes.fromhex("7f7f7f7f7f7f7f7f7f7f 00 7f7f7f7f7f 00000000 03 00") * 9 + bytes.fromhex("056f7f19")
+        self.assertEqual(serato.markers1_cues(m1), {0: (580, "#CC0000")})
+        path = os.path.join(self.tmp.name, "track.wav")
+        fake_wav(path)
+        audio = WAVE(path)
+        audio.add_tags()
+        audio.tags.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers_", data=m1))
+        audio.save()
+
+        cues = [Cue(0, 1.334, "Intro", "#0000CC"), Cue(5, 130.857, "Post", "#CC00CC")]
+        t = Track("1", path, cues=cues)
+        r = sync.analyze(t, sync.Options())
+        sync.write_track(path, r.write, os.path.join(self.tmp.name, "b1"))
+        got = tags.read(path)
+        self.assertEqual(serato.markers1_cues(got.markers1), {0: (1334, "#0000CC")})   # slot 6 is Markers2 only
+        self.assertEqual(got.markers1[-9 * 22 - 4:], m1[-9 * 22 - 4:])                 # loops and colour kept
+        self.assertEqual(sync.analyze(t, sync.Options()).status, sync.SAME)
+
+        # A file written before this fix: Markers2 right, Markers_ stale -> still needs a write.
+        audio = WAVE(path)
+        audio.tags.getall("GEOB:Serato Markers_")[0].data = m1
+        audio.save()
+        r = sync.analyze(t, sync.Options())
+        self.assertEqual(r.status, sync.CHANGE)
+        self.assertEqual(r.changes, [sync.MARKERS1_FIX])
+        sync.write_track(path, r.write, os.path.join(self.tmp.name, "b2"))
+        self.assertEqual(serato.markers1_cues(tags.read(path).markers1), {0: (1334, "#0000CC")})
+
 
 if __name__ == "__main__":
     unittest.main()

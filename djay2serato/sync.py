@@ -14,6 +14,8 @@ MP3_GAPLESS_MS = 50.0
 
 DEFAULT_BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Music", "djay2serato backups")
 
+MARKERS1_FIX = "  cues 1-5: update Serato's older cue tag to match"
+
 # Track status values
 CHANGE, SAME, MISSING, UNSUPPORTED, ERROR = "change", "same", "missing", "unsupported", "error"
 
@@ -76,6 +78,10 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
                 changes.append(label + f"{fmt_time(old.ms)} {old.name!r} -> "
                                f"{fmt_time(nw.ms)} {nw.color} {nw.name!r}")
         if changes:
+            write["entries"] = serato.with_cues(ft.entries, new)
+        elif ft.markers1 is not None and serato.markers1_with_cues(ft.markers1, new) != ft.markers1:
+            # Markers2 is right but Serato's older Markers_ tag (which it reads first) is not.
+            changes.append(MARKERS1_FIX)
             write["entries"] = serato.with_cues(ft.entries, new)
 
     if not opts.no_bpm and track.bpm:
@@ -145,6 +151,8 @@ def verify(path: str, write: dict) -> None:
         got = serato.cues(ft.entries)
         if {s: (c.ms, c.color) for s, c in want.items()} != {s: (c.ms, c.color) for s, c in got.items()}:
             raise RuntimeError("cue check after writing did not match")
+        if ft.markers1 is not None and serato.markers1_with_cues(ft.markers1, want) != ft.markers1:
+            raise RuntimeError("cue check of Serato Markers_ after writing did not match")
     if write["key"] is not None and ft.key != write["key"]:
         raise RuntimeError("key check after writing did not match")
 

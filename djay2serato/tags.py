@@ -28,6 +28,7 @@ class FileTags:
     entries: list = field(default_factory=list)   # Serato Markers2 entries
     bpm: str | None = None
     key: str | None = None
+    markers1: bytes | None = None                  # Serato's older "Markers_" tag, if the file has one
 
 
 def supported(path: str) -> bool:
@@ -48,10 +49,11 @@ def read(path: str) -> FileTags:
                 return FileTags()
         geob = t.getall("GEOB:Serato Markers2")
         entries = serato.parse_entries(geob[0].data) if geob else []
+        m1 = t.getall("GEOB:Serato Markers_")
         bpm = t.get("TBPM")
         key = t.get("TKEY")
         return FileTags(entries, bpm.text[0] if bpm and bpm.text else None,
-                        key.text[0] if key and key.text else None)
+                        key.text[0] if key and key.text else None, m1[0].data if m1 else None)
     if ext in MP4_EXT:
         t = MP4(path)
         tags = t.tags or {}
@@ -92,6 +94,9 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.delall("GEOB:Serato Markers2")
             t.add(GEOB(encoding=0, mime="application/octet-stream",
                        desc="Serato Markers2", data=serato.build_content(entries)))
+            # Serato prefers cues from its older Markers_ tag: keep it in step.
+            for m1 in t.getall("GEOB:Serato Markers_"):
+                m1.data = serato.markers1_with_cues(m1.data, serato.cues(entries))
         if bpm is not None:
             t.setall("TBPM", [TBPM(encoding=3, text=[_bpm_text(bpm)])])
         if key is not None:

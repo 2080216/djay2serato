@@ -53,6 +53,8 @@ def summary(r: sync.Result) -> str:
             if named:
                 text += " (" + ", ".join(named[:3]) + (", ..." if len(named) > 3 else "") + ")"
             parts.append(text)
+    elif sync.MARKERS1_FIX in r.changes:
+        parts.append("fix cues for Serato")
     elif any(c.startswith("  cue") for c in r.changes):
         parts.append("remove cues")
     if r.write["bpm"] is not None:
