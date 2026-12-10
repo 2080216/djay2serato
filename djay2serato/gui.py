@@ -37,6 +37,10 @@ CUE_CHOICES = {"Merge with Serato's cues": "merge",
                "Don't copy cues": "skip"}
 
 
+# A track whose write failed can be written again (its file was put back as it was).
+WRITABLE = (sync.CHANGE, "failed")
+
+
 def summary(r: sync.Result) -> str:
     if r.status == sync.ERROR:
         return r.error
@@ -410,11 +414,11 @@ class App(tk.Tk):
         self.refresh()
 
     def _selected_changes(self) -> list[int]:
-        return [int(i) for i in self.tree.selection() if self.results[int(i)].status == sync.CHANGE]
+        return [int(i) for i in self.tree.selection() if self.results[int(i)].status in WRITABLE]
 
     def _update_buttons(self):
         n_sel = len(self._selected_changes()) if self.results else 0
-        n_all = sum(r.status == sync.CHANGE for r in self.results)
+        n_all = sum(r.status in WRITABLE for r in self.results)
         self.btn_sel.configure(text=f"Write selected ({n_sel})",
                                state="normal" if n_sel and not self.busy else "disabled")
         self.btn_all.configure(text=f"Write all that need updating ({n_all})",
@@ -460,7 +464,7 @@ class App(tk.Tk):
         self._write(self._selected_changes())
 
     def write_all(self):
-        self._write([i for i, r in enumerate(self.results) if r.status == sync.CHANGE])
+        self._write([i for i, r in enumerate(self.results) if r.status in WRITABLE])
 
     def _write(self, idxs: list[int]):
         if self.busy or not idxs:
