@@ -22,6 +22,11 @@ DEFAULT_DB = os.path.join(
 CUE_COLORS = ["#CC0000", "#CC8800", "#0000CC", "#CCCC00",
               "#00CC00", "#CC00CC", "#00CCCC", "#8800CC"]
 
+# djay track colour (mediaItemUserData.colorIndex), in the order of djay's colour menu,
+# as the Serato track colour stored in the file (Serato's colour-picker values).
+TRACK_COLORS = [("red", "#FF9999"), ("orange", "#FFBB99"), ("blue", "#9999FF"), ("yellow", "#FFFF99"),
+                ("green", "#99FF99"), ("magenta", "#FF99FF"), ("cyan", "#99FFFF"), ("purple", "#BB99FF")]
+
 # djay keySignatureIndex: index // 2 is the major key's semitone above C,
 # odd indices are that major key's relative minor (0 = C, 1 = Am, 2 = Db, 3 = Bbm ...).
 _MAJOR = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
@@ -52,6 +57,7 @@ class Track:
     key: str | None = None
     cues: list[Cue] = field(default_factory=list)
     skipped_cues: list[str] = field(default_factory=list)
+    color: str | None = None     # Serato track colour "#RRGGBB" (None: no colour in djay)
 
 
 def uri_to_path(uri: str) -> str | None:
@@ -126,6 +132,9 @@ def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
 
         ud = recs.get("mediaItemUserData")
         if ud:
+            ci = ud.get("colorIndex")
+            if isinstance(ci, int) and 0 <= ci < len(TRACK_COLORS):
+                t.color = TRACK_COLORS[ci][1]
             for o in ud.get("cuePoints", []) or []:
                 c, why = _cue(o)
                 if c:

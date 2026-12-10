@@ -96,8 +96,13 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.add(GEOB(encoding=0, mime="application/octet-stream",
                        desc="Serato Markers2", data=serato.build_content(entries)))
             # Serato prefers cues from its older Markers_ tag: keep it in step.
+            # Its track colour too, unless Markers2 only has the default (which may be a
+            # placeholder we added, so keep the colour Markers_ already has).
+            color = serato.track_color(entries)
+            if color == serato.NO_TRACK_COLOR:
+                color = None
             for m1 in t.getall("GEOB:Serato Markers_"):
-                m1.data = serato.markers1_with_cues(m1.data, serato.cues(entries))
+                m1.data = serato.markers1_with_cues(m1.data, serato.cues(entries), color)
         if bpm is not None:
             t.setall("TBPM", [TBPM(encoding=3, text=[_bpm_text(bpm)])])
         if key is not None:

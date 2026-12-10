@@ -57,6 +57,9 @@ def summary(r: sync.Result) -> str:
         parts.append("fix cues for Serato")
     elif any(c.startswith("  cue") for c in r.changes):
         parts.append("remove cues")
+    colour = next((c for c in r.changes if c.startswith("  track colour: ")), None)
+    if colour:
+        parts.append("colour " + colour.split("-> ")[-1])
     if r.write["bpm"] is not None:
         parts.append(f"BPM {tags._bpm_text(r.write['bpm'])}")
     if r.write["key"]:
@@ -189,8 +192,10 @@ class App(tk.Tk):
         self.write_bpm = tk.BooleanVar(value=True)
         self.write_key = tk.BooleanVar(value=True)
         self.overwrite = tk.BooleanVar(value=False)
+        self.write_color = tk.BooleanVar(value=True)
         self.full_backup = tk.BooleanVar(value=False)
         for text, var in (("Write BPM", self.write_bpm), ("Write key", self.write_key),
+                          ("Write track colour", self.write_color),
                           ("Replace BPM/key the file already has", self.overwrite)):
             ttk.Checkbutton(opts, text=text, variable=var, command=self.reanalyze).pack(side="left", padx=(0, 14))
         ttk.Checkbutton(opts, text="Also keep full copies of the files", variable=self.full_backup
@@ -298,7 +303,8 @@ class App(tk.Tk):
     # ---------- actions ----------
     def options(self) -> sync.Options:
         return sync.Options(cues=CUE_CHOICES[self.cue_mode.get()], overwrite_tags=self.overwrite.get(),
-                            no_bpm=not self.write_bpm.get(), no_key=not self.write_key.get())
+                            no_bpm=not self.write_bpm.get(), no_key=not self.write_key.get(),
+                            no_color=not self.write_color.get())
 
     def reload(self):
         if self.busy:
