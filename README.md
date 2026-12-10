@@ -14,6 +14,7 @@ files in Serato's own format.
 | Hot cues 1–8 (time, colour, name) | Serato `Markers2` tag (MP3/WAV/AIFF: ID3 GEOB, MP4/M4A: Serato atom, FLAC: `SERATO_MARKERS_V2` comment) |
 | BPM | `TBPM` (MP3/WAV/AIFF) / `tmpo` (MP4) / `BPM` (FLAC), only if the file has none* |
 | Key | `TKEY` (MP3/WAV/AIFF) / `initialkey` (MP4) / `INITIALKEY` (FLAC), only if the file has none* |
+| Track colour | Serato track colour (`Markers2` COLOR, and `Markers_` when the file has it); djay's 8 colours map to Serato's nearest |
 
 \* or tick *Replace BPM/key the file already has* (`--overwrite-tags`).
 

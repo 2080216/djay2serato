@@ -134,6 +134,54 @@ class ChunkId3Test(unittest.TestCase):
         self.assertEqual(serato.markers1_cues(tags.read(path).markers1), {0: (1334, "#0000CC")})
 
 
+class TrackColorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_djay_green_becomes_serato_green_in_both_tags(self):
+        from mutagen.id3 import GEOB
+        from mutagen.wave import WAVE
+        m1 = bytes.fromhex("0205 0000000e") + \
+            bytes.fromhex("7f7f7f7f7f7f7f7f7f7f 00 7f7f7f7f7f 00000000 00 00") * 5 + \
+            bytes.fromhex("7f7f7f7f7f7f7f7f7f7f 00 7f7f7f7f7f 00000000 03 00") * 9 + bytes.fromhex("077f7f7f")
+        path = os.path.join(self.tmp.name, "track.wav")
+        fake_wav(path)
+        audio = WAVE(path)
+        audio.add_tags()
+        audio.tags.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato Markers_", data=m1))
+        audio.save()
+        self.assertEqual(serato.markers1_track_color(m1), "#FFFFFF")
+
+        t = Track("1", path, color="#99FF99")                      # djay colorIndex 4 (green), no cues
+        r = sync.analyze(t, sync.Options())
+        self.assertEqual(r.changes, ["  track colour: (none) -> green"])
+        sync.write_track(path, r.write, os.path.join(self.tmp.name, "bk"))
+        got = tags.read(path)
+        self.assertEqual(serato.track_color(got.entries), "#99FF99")
+        self.assertEqual(serato.markers1_track_color(got.markers1), "#99FF99")
+        self.assertEqual(got.markers1[:-4], m1[:-4])
+        self.assertEqual(sync.analyze(t, sync.Options()).status, sync.SAME)
+        self.assertEqual(sync.analyze(Track("1", path, color="#FF9999"), sync.Options(no_color=True)).status,
+                         sync.SAME)
+
+    def test_colour_with_cues_and_flac(self):
+        path = os.path.join(self.tmp.name, "track.flac")
+        fake_flac(path)
+        t = Track("1", path, cues=[Cue(0, 1.0, "Intro", "#CC0000")], color="#BB99FF")
+        r = sync.analyze(t, sync.Options())
+        sync.write_track(path, r.write, os.path.join(self.tmp.name, "bk"))
+        got = tags.read(path)
+        self.assertEqual(serato.track_color(got.entries), "#BB99FF")
+        self.assertEqual(serato.cues(got.entries)[0].name, "Intro")
+
+    def test_djay_colour_index(self):
+        from djay2serato import djay
+        self.assertEqual([n for n, _ in djay.TRACK_COLORS][4], "green")
+
+
 class TagBackupTest(unittest.TestCase):
     """Default backups keep only the tags; restore_tags undoes a write exactly."""
 

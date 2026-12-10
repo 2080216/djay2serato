@@ -29,6 +29,7 @@ class Options:
     overwrite_tags: bool = False
     no_bpm: bool = False
     no_key: bool = False
+    no_color: bool = False
 
 
 @dataclass
@@ -85,6 +86,19 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
             changes.append(MARKERS1_FIX)
             write["entries"] = serato.with_cues(ft.entries, new)
 
+    if not opts.no_color and track.color:
+        base = write["entries"] if write["entries"] is not None else ft.entries
+        current = serato.track_color(base)
+        stale_m1 = (ft.markers1 is not None and serato.markers1_track_color(ft.markers1) != track.color)
+        if current != track.color or stale_m1:
+            if current != track.color:
+                changes.append(f"  track colour: {color_name(current)} -> {color_name(track.color)}")
+            if write["entries"] is None:
+                base = serato.with_cues(ft.entries, serato.cues(ft.entries))
+            write["entries"] = serato.with_track_color(base, track.color)
+            if current == track.color and MARKERS1_FIX not in changes:
+                changes.append(MARKERS1_FIX)
+
     if not opts.no_bpm and track.bpm:
         if ft.bpm is None or (opts.overwrite_tags and _bpm_differs(ft.bpm, track.bpm)):
             write["bpm"] = track.bpm
@@ -96,6 +110,12 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
     for why in track.skipped_cues:
         changes.append(f"  (not copied: {why})")
     return changes, write
+
+
+def color_name(color: str | None) -> str:
+    if color is None or color.upper() == serato.NO_TRACK_COLOR:
+        return "(none)"
+    return next((n for n, c in djay.TRACK_COLORS if c == color.upper()), color)
 
 
 def _bpm_differs(text: str, bpm: float) -> bool:
@@ -297,7 +317,11 @@ def verify(path: str, write: dict) -> None:
         got = serato.cues(ft.entries)
         if {s: (c.ms, c.color) for s, c in want.items()} != {s: (c.ms, c.color) for s, c in got.items()}:
             raise RuntimeError("cue check after writing did not match")
-        if ft.markers1 is not None and serato.markers1_with_cues(ft.markers1, want) != ft.markers1:
+        if serato.track_color(write["entries"]) != serato.track_color(ft.entries):
+            raise RuntimeError("track colour check after writing did not match")
+        color = serato.track_color(write["entries"])
+        if ft.markers1 is not None and serato.markers1_with_cues(
+                ft.markers1, want, None if color == serato.NO_TRACK_COLOR else color) != ft.markers1:
             raise RuntimeError("cue check of Serato Markers_ after writing did not match")
     if write["key"] is not None and ft.key != write["key"]:
         raise RuntimeError("key check after writing did not match")

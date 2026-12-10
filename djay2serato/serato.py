@@ -101,6 +101,24 @@ def with_cues(entries: list[tuple[str, bytes]], new: dict[int, SeratoCue]) -> li
     return others[:pos] + cue_entries + others[pos:]
 
 
+NO_TRACK_COLOR = "#FFFFFF"     # what Serato stores for "no colour"
+
+
+def track_color(entries: list[tuple[str, bytes]]) -> str | None:
+    """Serato track colour from the Markers2 COLOR entry, "#RRGGBB" (None if there is none)."""
+    for name, data in entries:
+        if name == "COLOR" and len(data) >= 4:
+            return "#" + data[1:4].hex().upper()
+    return None
+
+
+def with_track_color(entries: list[tuple[str, bytes]], color: str) -> list[tuple[str, bytes]]:
+    data = b"\x00" + bytes.fromhex(color.lstrip("#"))
+    if any(n == "COLOR" for n, _ in entries):
+        return [(n, data if n == "COLOR" else d) for n, d in entries]
+    return [("COLOR", data)] + list(entries)
+
+
 def mp4_unwrap(raw: bytes) -> bytes:
     data = _b64decode(raw)
     return data[len(MP4_HEADER):] if data.startswith(MP4_HEADER) else b""
@@ -142,8 +160,15 @@ def markers1_cues(data: bytes) -> dict[int, tuple[int, str]]:
     return out
 
 
-def markers1_with_cues(data: bytes, new: dict) -> bytes:
-    """Markers_ data with cue slots 1-5 set to `new` ({slot: SeratoCue}); loops kept."""
+def markers1_track_color(data: bytes) -> str | None:
+    if len(data) < 10 or data[:2] != b"\x02\x05":
+        return None
+    return "#%06X" % _un_s32(data[-4:])
+
+
+def markers1_with_cues(data: bytes, new: dict, color: str | None = None) -> bytes:
+    """Markers_ data with cue slots 1-5 set to `new` ({slot: SeratoCue}) and, if given,
+    the track colour (the last 4 bytes); loops kept."""
     if len(data) < 6 or data[:2] != b"\x02\x05":
         return data
     count = struct.unpack_from(">I", data, 2)[0]
@@ -160,4 +185,6 @@ def markers1_with_cues(data: bytes, new: dict) -> bytes:
             entry = (b"\x00" + _s32(min(c.ms, 0xFFFFFF)) + b"\x7f" * 5 + b"\x00" + b"\x7f" * 5 +
                      _s32(rgb) + b"\x01" + data[start + 21:start + 22])   # keep "locked"
         out[start:start + _M1_ENTRY] = entry
+    if color is not None and len(out) >= 6 + count * _M1_ENTRY + 4:
+        out[-4:] = _s32(int(color.lstrip("#"), 16))
     return bytes(out)

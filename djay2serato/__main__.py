@@ -39,6 +39,7 @@ def main(argv=None) -> int:
                    help="replace BPM/key already in the file (default: only fill in missing ones)")
     p.add_argument("--no-bpm", action="store_true", help="do not write BPM")
     p.add_argument("--no-key", action="store_true", help="do not write key")
+    p.add_argument("--no-color", action="store_true", help="do not write the djay track colour")
     p.add_argument("--only", metavar="TEXT", help="only tracks whose path contains TEXT")
     p.add_argument("--quiet", action="store_true", help="hide tracks with nothing to do")
     p.add_argument("--ask", action="store_true",
