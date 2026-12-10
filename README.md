@@ -11,9 +11,9 @@ files in Serato's own format.
 
 | djay | Written to the file as |
 |---|---|
-| Hot cues 1–8 (time, colour, name) | Serato `Markers2` tag (MP3: ID3 GEOB, MP4/M4A: Serato atom) |
-| BPM | `TBPM` (MP3) / `tmpo` (MP4), only if the file has none* |
-| Key | `TKEY` (MP3) / `initialkey` (MP4), only if the file has none* |
+| Hot cues 1–8 (time, colour, name) | Serato `Markers2` tag (MP3/WAV/AIFF: ID3 GEOB, MP4/M4A: Serato atom) |
+| BPM | `TBPM` (MP3/WAV/AIFF) / `tmpo` (MP4), only if the file has none* |
+| Key | `TKEY` (MP3/WAV/AIFF) / `initialkey` (MP4), only if the file has none* |
 
 \* or tick *Replace BPM/key the file already has* (`--overwrite-tags`).
 
@@ -86,7 +86,7 @@ shortcuts, for example after you move the app.
 ### Right-click menu
 
 In the app, choose **Right-click menu → Add "Write djay info to file"**. Then right-click
-MP3/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
+MP3/WAV/AIFF/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
 the app opens with just those tracks. On Windows 11 it's under **Show more options**
 (or Shift+right-click). It only adds entries for your Windows user (no admin rights);
 remove it from the same menu. If you move `djay2serato.exe` or the djay2serato folder, add it again.

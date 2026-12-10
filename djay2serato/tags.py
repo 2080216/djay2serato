@@ -1,16 +1,20 @@
-"""Read and write the tags Serato uses, in MP3 (ID3) and MP4/M4A files."""
+"""Read and write the tags Serato uses, in MP3, WAV and AIFF (ID3) and MP4/M4A files."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
 
+from mutagen.aiff import AIFF
 from mutagen.id3 import GEOB, ID3, TBPM, TKEY, ID3NoHeaderError
 from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
+from mutagen.wave import WAVE
 
 from . import serato
 
 MP4_EXT = {".mp4", ".m4a", ".m4v", ".aac", ".alac"}
-SUPPORTED = {".mp3"} | MP4_EXT
+# WAV and AIFF keep the same ID3 tag as MP3, inside an "id3 " / "ID3 " chunk.
+CHUNK_ID3 = {".wav": WAVE, ".wave": WAVE, ".aif": AIFF, ".aiff": AIFF}
+SUPPORTED = {".mp3"} | MP4_EXT | set(CHUNK_ID3)
 
 _MP4_MARKERS = "----:com.serato.dj:markersv2"
 _MP4_KEY = "----:com.apple.iTunes:initialkey"
@@ -29,11 +33,16 @@ def supported(path: str) -> bool:
 
 def read(path: str) -> FileTags:
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".mp3":
-        try:
-            t = ID3(path)
-        except ID3NoHeaderError:
-            return FileTags()
+    if ext == ".mp3" or ext in CHUNK_ID3:
+        if ext == ".mp3":
+            try:
+                t = ID3(path)
+            except ID3NoHeaderError:
+                return FileTags()
+        else:
+            t = CHUNK_ID3[ext](path).tags
+            if t is None:
+                return FileTags()
         geob = t.getall("GEOB:Serato Markers2")
         entries = serato.parse_entries(geob[0].data) if geob else []
         bpm = t.get("TBPM")
@@ -56,11 +65,18 @@ def read(path: str) -> FileTags:
 def write(path: str, entries: list | None, bpm: float | None, key: str | None) -> None:
     """Write only what is given (None = leave that tag alone)."""
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".mp3":
-        try:
-            t = ID3(path)
-        except ID3NoHeaderError:
-            t = ID3()
+    if ext == ".mp3" or ext in CHUNK_ID3:
+        audio = None
+        if ext == ".mp3":
+            try:
+                t = ID3(path)
+            except ID3NoHeaderError:
+                t = ID3()
+        else:
+            audio = CHUNK_ID3[ext](path)
+            if audio.tags is None:
+                audio.add_tags()
+            t = audio.tags
         if entries is not None:
             t.delall("GEOB:Serato Markers2")
             t.add(GEOB(encoding=0, mime="application/octet-stream",
@@ -70,7 +86,11 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
         if key is not None:
             t.setall("TKEY", [TKEY(encoding=3, text=[key])])
         # Keep the ID3 version the file already uses (Serato reads v2.3 and v2.4).
-        t.save(path, v2_version=t.version[1] if t.version[1] in (3, 4) else 4)
+        version = t.version[1] if t.version[1] in (3, 4) else 4
+        if audio is None:
+            t.save(path, v2_version=version)
+        else:
+            audio.save(v2_version=version)
         return
     if ext in MP4_EXT:
         t = MP4(path)
