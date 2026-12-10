@@ -106,6 +106,7 @@ class App(tk.Tk):
         m_file.add_command(label="Show whole library", command=self.show_all_library)
         m_file.add_command(label="Open backups folder", command=self.open_backups)
         m_file.add_command(label="Undo a write (restore tags from a backup)...", command=self.undo_write)
+        m_file.add_command(label="Delete song copies from backups...", command=self.clean_backups)
         m_file.add_command(label="Add shortcuts to Desktop and Start menu", command=self.make_shortcuts)
         m_file.add_separator()
         m_file.add_command(label="Exit", command=self.destroy)
@@ -261,6 +262,26 @@ class App(tk.Tk):
                     "(or remove and re-add them) to see the new cues, BPM and key."
                     f"\n\nOriginal tags saved in: {backup_root}\n(File > Undo a write puts them back.)")
         (messagebox.showwarning if failed else messagebox.showinfo)("Done", msg, parent=self)
+        sync.remove_empty_folders(self.backup_dir)
+        if not self.full_backup.get():
+            self.clean_backups(skip=backup_root, quiet=True)
+
+    def clean_backups(self, skip=None, quiet=False):
+        """Offer to delete whole-song copies from the backups; tags-backup.json files stay for Undo."""
+        n, size, _ = sync.backup_copies(self.backup_dir, skip)
+        if not n:
+            sync.remove_empty_folders(self.backup_dir)
+            if not quiet:
+                messagebox.showinfo("Backups", "There are no song copies in the backups folder.", parent=self)
+            return
+        if not messagebox.askyesno(
+                "Backups", f"The backups folder has {n} full song cop{'y' if n == 1 else 'ies'} "
+                f"({size / 2**30:.1f} GB) from earlier writes.\n\nDelete them and the empty folders? "
+                "The saved tags stay, so File > Undo a write still works for runs that have them.",
+                parent=self):
+            return
+        deleted, freed = sync.clean_backups(self.backup_dir, skip)
+        messagebox.showinfo("Backups", f"Deleted {deleted} file(s), freed {freed / 2**30:.1f} GB.", parent=self)
 
     def _ev_undo_done(self, data):
         msg, failed = data

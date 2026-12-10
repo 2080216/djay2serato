@@ -23,6 +23,9 @@ def main(argv=None) -> int:
                    help="where original tags are saved before writing (default: %(default)s)")
     p.add_argument("--full-backup", action="store_true",
                    help="also copy each whole file to the backup folder (needs as much free space as the files)")
+    p.add_argument("--clean-backups", action="store_true",
+                   help="delete whole-file copies and empty folders from the backup folder "
+                        "(saved tags are kept), then exit")
     p.add_argument("--restore", metavar="BACKUP_FOLDER",
                    help="undo a write: put back the tags saved in this backup folder, then exit")
     p.add_argument("--cues", choices=["merge", "replace", "skip"], default="merge",
@@ -51,6 +54,11 @@ def main(argv=None) -> int:
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+    if args.clean_backups:
+        n, freed = sync.clean_backups(args.backup_dir)
+        print(f"Deleted {n} file(s) from {args.backup_dir}, freed {freed / 2**30:.1f} GB")
+        return 0
 
     if args.restore:
         try:

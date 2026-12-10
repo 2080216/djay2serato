@@ -27,7 +27,9 @@ tag format isn't documented, and raw `.aac` files, where Serato keeps cues in it
   (or `--restore <that folder>`) puts them back. Tick *Also keep full copies of the files*
   (`--full-backup`) to copy each whole file as well; that needs as much free space as the
   files. If a write fails, the file is put back as it was, and nothing is written when the
-  disk is too full.
+  disk is too full. **File → Delete song copies from backups** (`--clean-backups`) removes
+  whole-file copies and empty folders but keeps the saved tags; after a write the app offers
+  this by itself when older copies are there.
 - **djay is never touched.** The library is copied to a temp folder and read from there.
 - **Merges with Serato.** djay cues replace Serato cues in the same slot. Other Serato
   cues, loops, flips, track colour and BPM lock stay as they are. You can also choose to

@@ -206,6 +206,71 @@ def restore_tags(backup_root: str, progress=None) -> tuple[int, list[str]]:
     return ok, failed
 
 
+def backup_copies(backup_dir: str = DEFAULT_BACKUP_DIR, skip: str | None = None) -> tuple[int, int, list[str]]:
+    """Whole-file copies in the backup folders: (number of files, bytes, dated folders that have them).
+    tags-backup.json files are not counted. `skip` leaves one dated folder out (e.g. this run's)."""
+    n = size = 0
+    folders = []
+    for root in _dated_folders(backup_dir):
+        if skip and os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(skip)):
+            continue
+        found = False
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                if dirpath == root and f in (TAG_BACKUP, TAG_BACKUP + ".tmp"):
+                    continue
+                try:
+                    size += os.path.getsize(os.path.join(dirpath, f))
+                except OSError:
+                    pass
+                n += 1
+                found = True
+        if found:
+            folders.append(root)
+    return n, size, folders
+
+
+def clean_backups(backup_dir: str = DEFAULT_BACKUP_DIR, skip: str | None = None) -> tuple[int, int]:
+    """Delete whole-file copies and empty folders from the backups; keep every tags-backup.json
+    (so Undo still works). Returns (files deleted, bytes freed)."""
+    n = freed = 0
+    _, _, folders = backup_copies(backup_dir, skip)
+    for root in folders:
+        for dirpath, _, files in os.walk(root, topdown=False):
+            for f in files:
+                if dirpath == root and f == TAG_BACKUP:
+                    continue
+                p = os.path.join(dirpath, f)
+                try:
+                    sz = os.path.getsize(p)
+                    os.remove(p)
+                    n += 1
+                    freed += sz
+                except OSError:
+                    pass
+    remove_empty_folders(backup_dir)
+    return n, freed
+
+
+def remove_empty_folders(backup_dir: str = DEFAULT_BACKUP_DIR) -> None:
+    """Remove empty folders left inside the backups folder (never the backups folder itself)."""
+    for root in _dated_folders(backup_dir):
+        for dirpath, _, _ in os.walk(root, topdown=False):
+            try:
+                os.rmdir(dirpath)          # only succeeds when empty
+            except OSError:
+                pass
+
+
+def _dated_folders(backup_dir: str) -> list[str]:
+    try:
+        names = os.listdir(backup_dir)
+    except OSError:
+        return []
+    return [os.path.join(backup_dir, d) for d in sorted(names)
+            if os.path.isdir(os.path.join(backup_dir, d))]
+
+
 SPACE_MARGIN = 20 * 1024 * 1024
 
 

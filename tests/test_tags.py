@@ -195,6 +195,24 @@ class TagBackupTest(unittest.TestCase):
             self.assertIn(PCM, f.read())
         self.assertIn(sync.TAG_BACKUP, os.listdir(root))
 
+    def test_clean_backups_deletes_song_copies_keeps_tags(self):
+        backups = os.path.join(self.tmp.name, "backups")
+        old = os.path.join(backups, "2026-12-09 200000")
+        os.makedirs(os.path.join(old, "C", "Music", "Crate"))
+        with open(os.path.join(old, "C", "Music", "Crate", "song.wav"), "wb") as f:
+            f.write(b"x" * 1000)
+        os.makedirs(os.path.join(backups, "2026-12-09 210000", "C", "empty"))       # left by a failed copy
+        path = os.path.join(self.tmp.name, "f.wav")
+        fake_wav(path)
+        new = os.path.join(backups, "2026-12-09 220000")
+        sync.write_track(path, sync.analyze(Track("1", path, cues=[Cue(0, 2.0, "Drop", "#00CC00")]),
+                                            sync.Options()).write, new)
+        self.assertEqual(sync.backup_copies(backups)[:2], (1, 1000))
+        self.assertEqual(sync.clean_backups(backups), (1, 1000))
+        self.assertEqual(os.listdir(backups), ["2026-12-09 220000"])
+        self.assertEqual(os.listdir(new), [sync.TAG_BACKUP])
+        self.assertEqual(sync.backup_copies(backups)[0], 0)
+
     def test_failed_write_puts_the_file_back(self):
         from unittest import mock
         path = os.path.join(self.tmp.name, "d.wav")
