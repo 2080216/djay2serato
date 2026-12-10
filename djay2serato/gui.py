@@ -400,7 +400,7 @@ class App(tk.Tk):
             elif r.status == sync.MISSING:
                 lines.append("djay's file path doesn't exist on this PC (moved, renamed or drive not connected).")
             elif r.status == sync.UNSUPPORTED:
-                lines.append("Only MP3, WAV, AIFF and MP4/M4A files are supported.")
+                lines.append("Only MP3, WAV, AIFF, FLAC and MP4/M4A files are supported.")
             if r.error:
                 lines.append(r.error)
             lines += [c.strip() for c in r.changes]

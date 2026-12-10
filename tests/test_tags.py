@@ -28,6 +28,14 @@ def fake_aiff(path):
         f.write(b"FORM" + struct.pack(">L", len(body)) + body)
 
 
+def fake_flac(path):
+    # STREAMINFO (last metadata block): block sizes, frame sizes, 44100 Hz, 2 ch, 16 bit, 0 samples, md5
+    info = struct.pack(">HH", 4096, 4096) + b"\x00" * 6 + \
+        ((44100 << 44) | (1 << 41) | (15 << 36)).to_bytes(8, "big") + b"\x00" * 16
+    with open(path, "wb") as f:
+        f.write(b"fLaC" + bytes([0x80]) + len(info).to_bytes(3, "big") + info + PCM)
+
+
 class ChunkId3Test(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -56,6 +64,14 @@ class ChunkId3Test(unittest.TestCase):
             path = os.path.join(self.tmp.name, "track" + ext)
             fake_aiff(path)
             self._round_trip(path)
+
+    def test_flac_round_trip(self):
+        path = os.path.join(self.tmp.name, "track.flac")
+        fake_flac(path)
+        self._round_trip(path)
+        from mutagen.flac import FLAC
+        raw = FLAC(path).tags["SERATO_MARKERS_V2"][0]
+        self.assertTrue(serato.mp4_unwrap(raw.encode()).startswith(b"\x01\x01"))   # Serato's encoding
 
     def test_wav_with_serato_uppercase_id3_chunk(self):
         # Tag already written by Serato in an "ID3 " chunk: read it and update it in place.

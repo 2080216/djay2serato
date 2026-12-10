@@ -1,10 +1,11 @@
-"""Read and write the tags Serato uses, in MP3, WAV and AIFF (ID3) and MP4/M4A files."""
+"""Read and write the tags Serato uses, in MP3, WAV and AIFF (ID3), MP4/M4A and FLAC files."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
 
 from mutagen.aiff import AIFF
+from mutagen.flac import FLAC
 from mutagen.id3 import GEOB, ID3, TBPM, TKEY, ID3NoHeaderError
 from mutagen.mp4 import MP4, AtomDataType, MP4FreeForm
 from mutagen.wave import WAVE
@@ -14,10 +15,12 @@ from . import serato
 MP4_EXT = {".mp4", ".m4a", ".m4v", ".aac", ".alac"}
 # WAV and AIFF keep the same ID3 tag as MP3, inside an "id3 " / "ID3 " chunk.
 CHUNK_ID3 = {".wav": WAVE, ".wave": WAVE, ".aif": AIFF, ".aiff": AIFF}
-SUPPORTED = {".mp3"} | MP4_EXT | set(CHUNK_ID3)
+SUPPORTED = {".mp3", ".flac"} | MP4_EXT | set(CHUNK_ID3)
 
 _MP4_MARKERS = "----:com.serato.dj:markersv2"
 _MP4_KEY = "----:com.apple.iTunes:initialkey"
+# FLAC: Vorbis comments; the markers value is encoded like the MP4 atom.
+_FLAC_MARKERS, _FLAC_BPM, _FLAC_KEY = "SERATO_MARKERS_V2", "BPM", "INITIALKEY"
 
 
 @dataclass
@@ -59,6 +62,14 @@ def read(path: str) -> FileTags:
         key = tags.get(_MP4_KEY)
         return FileTags(entries, str(bpm[0]) if bpm else None,
                         bytes(key[0]).decode("utf-8", "replace") if key else None)
+    if ext == ".flac":
+        tags = FLAC(path).tags
+        if tags is None:
+            return FileTags()
+        markers = tags.get(_FLAC_MARKERS)
+        entries = serato.parse_entries(serato.mp4_unwrap(markers[0].encode("ascii", "ignore"))) if markers else []
+        bpm, key = tags.get(_FLAC_BPM), tags.get(_FLAC_KEY)
+        return FileTags(entries, bpm[0] if bpm else None, key[0] if key else None)
     raise ValueError(f"unsupported file type: {ext}")
 
 
@@ -103,6 +114,18 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.tags["tmpo"] = [int(round(bpm))]
         if key is not None:
             t.tags[_MP4_KEY] = [MP4FreeForm(key.encode("utf-8"), dataformat=AtomDataType.UTF8)]
+        t.save()
+        return
+    if ext == ".flac":
+        t = FLAC(path)
+        if t.tags is None:
+            t.add_tags()
+        if entries is not None:
+            t.tags[_FLAC_MARKERS] = serato.mp4_wrap(serato.build_content(entries)).decode("ascii")
+        if bpm is not None:
+            t.tags[_FLAC_BPM] = _bpm_text(bpm)
+        if key is not None:
+            t.tags[_FLAC_KEY] = key
         t.save()
         return
     raise ValueError(f"unsupported file type: {ext}")
