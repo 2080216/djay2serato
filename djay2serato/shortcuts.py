@@ -24,7 +24,9 @@ foreach ($folder in $s.folders) {
     $path = Join-Path $dir ($s.name + ".lnk")
     if ($s.only_existing -and -not (Test-Path -LiteralPath $path)) { continue }
     $lnk = $shell.CreateShortcut($path)
-    if ($s.only_existing -and $lnk.TargetPath -eq $s.target -and $lnk.Arguments -eq $s.arguments) { continue }
+    $icon = if ($s.icon) { $s.icon + ",0" } else { $lnk.IconLocation }
+    if ($s.only_existing -and $lnk.TargetPath -eq $s.target -and $lnk.Arguments -eq $s.arguments `
+        -and $lnk.IconLocation -eq $icon) { continue }
     $lnk.TargetPath = $s.target
     $lnk.Arguments = $s.arguments
     $lnk.WorkingDirectory = $s.workdir
