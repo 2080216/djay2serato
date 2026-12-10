@@ -456,7 +456,21 @@ class App(tk.Tk):
         os.startfile(self.backup_dir)
 
     def offer_shortcuts(self):
-        """First run only: offer to put the app on the Desktop and in the Start menu."""
+        """Point existing shortcuts and the right-click menu at this copy (a newer download
+        should replace the old one); on first run, offer to add shortcuts."""
+        moved = []
+        try:
+            moved = shortcuts.update_existing()
+        except OSError:
+            pass
+        try:
+            if shell_menu.refresh():
+                moved.append("Right-click menu")
+        except OSError:
+            pass
+        if moved:
+            self.status.configure(text="Now opening this copy of djay2serato: " +
+                                  ", ".join(os.path.basename(m) if m.endswith(".lnk") else m for m in moved))
         settings = shortcuts.load_settings()
         if settings.get("shortcut_offered") or shortcuts.desktop_shortcut_exists():
             return

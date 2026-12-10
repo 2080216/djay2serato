@@ -84,7 +84,9 @@ Then start the window with `djay2serato-gui`, or use `djay2serato` in a terminal
 Options at the bottom: how to combine cues with Serato's, whether to write BPM and key,
 and whether to replace BPM/key the file already has. **File → Open backups folder**
 shows the backups. **File → Add shortcuts to Desktop and Start menu** (re)creates the
-shortcuts, for example after you move the app.
+shortcuts, for example after you move the app. When you open a newer copy (a new
+`djay2serato.exe` or ZIP), it moves your existing Desktop and Start menu shortcuts and
+the right-click menu over to that copy by itself.
 
 ### Right-click menu
 
