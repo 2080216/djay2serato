@@ -108,3 +108,56 @@ def mp4_unwrap(raw: bytes) -> bytes:
 
 def mp4_wrap(content: bytes) -> bytes:
     return _b64encode(MP4_HEADER + content)
+
+
+# --- "Serato Markers_" (the older tag) --------------------------------------
+# Header b"\x02\x05" + u32 count (14: 5 cues, then 9 loops), 22-byte entries, 4-byte track colour.
+# Serato prefers the cues in this tag over Markers2 when the file has it, so it must match.
+# Entry: start set (0x00 / 0x7f), start ms (serato32), end set, end ms, 00 7f 7f 7f 7f 7f,
+# colour (serato32), type (1 cue, 3 loop, 0 unused cue slot), locked.
+MARKERS1_CUES = 5
+_M1_ENTRY = 22
+_M1_EMPTY_CUE = b"\x7f" * 10 + b"\x00" + b"\x7f" * 5 + b"\x00" * 6
+
+
+def _s32(v: int) -> bytes:
+    """24-bit value as Serato's 4 x 7-bit bytes."""
+    return bytes(((v >> 21) & 0x7F, (v >> 14) & 0x7F, (v >> 7) & 0x7F, v & 0x7F))
+
+
+def _un_s32(b: bytes) -> int:
+    return (b[0] << 21) | (b[1] << 14) | (b[2] << 7) | b[3]
+
+
+def markers1_cues(data: bytes) -> dict[int, tuple[int, str]]:
+    """{slot: (ms, "#RRGGBB")} for the cues in a Markers_ tag."""
+    out = {}
+    if len(data) < 6 or data[:2] != b"\x02\x05":
+        return out
+    count = struct.unpack_from(">I", data, 2)[0]
+    for slot in range(min(count, MARKERS1_CUES)):
+        e = data[6 + slot * _M1_ENTRY:6 + (slot + 1) * _M1_ENTRY]
+        if len(e) == _M1_ENTRY and e[0] == 0x00 and e[20] == 1:
+            out[slot] = (_un_s32(e[1:5]), "#%06X" % _un_s32(e[16:20]))
+    return out
+
+
+def markers1_with_cues(data: bytes, new: dict) -> bytes:
+    """Markers_ data with cue slots 1-5 set to `new` ({slot: SeratoCue}); loops kept."""
+    if len(data) < 6 or data[:2] != b"\x02\x05":
+        return data
+    count = struct.unpack_from(">I", data, 2)[0]
+    out = bytearray(data)
+    for slot in range(min(count, MARKERS1_CUES)):
+        start = 6 + slot * _M1_ENTRY
+        if start + _M1_ENTRY > len(data):
+            break
+        c = new.get(slot)
+        if c is None:
+            entry = _M1_EMPTY_CUE
+        else:
+            rgb = int(c.color.lstrip("#"), 16)
+            entry = (b"\x00" + _s32(min(c.ms, 0xFFFFFF)) + b"\x7f" * 5 + b"\x00" + b"\x7f" * 5 +
+                     _s32(rgb) + b"\x01" + data[start + 21:start + 22])   # keep "locked"
+        out[start:start + _M1_ENTRY] = entry
+    return bytes(out)

@@ -36,6 +36,21 @@ class ShortcutTest(unittest.TestCase):
             self.assertEqual(args, "")
             self.assertEqual(icon.lower(), exe.lower() + ",0")
 
+    def test_update_existing_repoints_old_shortcut_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_exe = os.path.join(tmp, "old", "djay2serato.exe")
+            os.makedirs(os.path.dirname(old_exe))
+            open(old_exe, "wb").close()
+            have, missing = os.path.join(tmp, "Desktop"), os.path.join(tmp, "Start")
+            shortcuts.create(folders=[have], exe=old_exe)
+            changed = shortcuts.update_existing(folders=[have, missing])
+            self.assertEqual(changed, [os.path.join(have, "djay2serato.lnk")])
+            self.assertFalse(os.path.exists(os.path.join(missing, "djay2serato.lnk")))
+            target, args, _ = read_lnk(changed[0])
+            self.assertTrue(target.lower().endswith(("pythonw.exe", "python.exe")))
+            self.assertTrue(args.endswith('gui.py"'))
+            self.assertEqual(shortcuts.update_existing(folders=[have]), [])   # already this copy
+
 
 if __name__ == "__main__":
     unittest.main()

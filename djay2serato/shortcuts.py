@@ -22,7 +22,11 @@ foreach ($folder in $s.folders) {
            else { $folder }
     New-Item -ItemType Directory -Force $dir | Out-Null
     $path = Join-Path $dir ($s.name + ".lnk")
+    if ($s.only_existing -and -not (Test-Path -LiteralPath $path)) { continue }
     $lnk = $shell.CreateShortcut($path)
+    $icon = if ($s.icon) { $s.icon + ",0" } else { $lnk.IconLocation }
+    if ($s.only_existing -and $lnk.TargetPath -eq $s.target -and $lnk.Arguments -eq $s.arguments `
+        -and $lnk.IconLocation -eq $icon) { continue }
     $lnk.TargetPath = $s.target
     $lnk.Arguments = $s.arguments
     $lnk.WorkingDirectory = $s.workdir
@@ -52,10 +56,12 @@ def target(exe: str | None = None) -> dict:
             "workdir": os.path.dirname(_package_dir()), "icon": icon if os.path.exists(icon) else ""}
 
 
-def create(folders=("desktop", "programs"), exe: str | None = None) -> list[str]:
+def create(folders=("desktop", "programs"), exe: str | None = None, only_existing: bool = False) -> list[str]:
     """Create the shortcuts; folders are "desktop", "programs" (Start menu) or paths.
-    Returns the .lnk paths made."""
-    spec = dict(target(exe), name=NAME, description=DESCRIPTION, folders=list(folders))
+    With only_existing, just repoint shortcuts that are already there but run another copy.
+    Returns the .lnk paths made or changed."""
+    spec = dict(target(exe), name=NAME, description=DESCRIPTION, folders=list(folders),
+                only_existing=only_existing)
     with tempfile.TemporaryDirectory(prefix="djay2serato-") as tmp:
         script = os.path.join(tmp, "shortcut.ps1")
         data = os.path.join(tmp, "spec.json")
@@ -70,6 +76,11 @@ def create(folders=("desktop", "programs"), exe: str | None = None) -> list[str]
     if out.returncode != 0:
         raise OSError(out.stderr.strip() or "could not create the shortcut")
     return [line for line in out.stdout.splitlines() if line.strip()]
+
+
+def update_existing(folders=("desktop", "programs"), exe: str | None = None) -> list[str]:
+    """Point existing djay2serato shortcuts at this copy (e.g. after downloading a new version)."""
+    return create(folders, exe, only_existing=True)
 
 
 def desktop_shortcut_exists() -> bool:

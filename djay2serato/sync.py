@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ from . import djay, serato, tags
 MP3_GAPLESS_MS = 50.0
 
 DEFAULT_BACKUP_DIR = os.path.join(os.path.expanduser("~"), "Music", "djay2serato backups")
+
+MARKERS1_FIX = "  cues 1-5: update Serato's older cue tag to match"
 
 # Track status values
 CHANGE, SAME, MISSING, UNSUPPORTED, ERROR = "change", "same", "missing", "unsupported", "error"
@@ -77,6 +80,10 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
                                f"{fmt_time(nw.ms)} {nw.color} {nw.name!r}")
         if changes:
             write["entries"] = serato.with_cues(ft.entries, new)
+        elif ft.markers1 is not None and serato.markers1_with_cues(ft.markers1, new) != ft.markers1:
+            # Markers2 is right but Serato's older Markers_ tag (which it reads first) is not.
+            changes.append(MARKERS1_FIX)
+            write["entries"] = serato.with_cues(ft.entries, new)
 
     if not opts.no_bpm and track.bpm:
         if ft.bpm is None or (opts.overwrite_tags and _bpm_differs(ft.bpm, track.bpm)):
@@ -128,14 +135,159 @@ def backup_path(backup_root: str, path: str) -> str:
                         rest.lstrip("\\/"))
 
 
-def write_track(path: str, write: dict, backup_root: str) -> str:
-    """Back up the file, write the tags, re-read to check. Returns the backup path."""
-    dest = backup_path(backup_root, path)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    shutil.copy2(path, dest)
-    tags.write(path, write["entries"], write["bpm"], write["key"])
-    verify(path, write)
+TAG_BACKUP = "tags-backup.json"
+
+
+def write_track(path: str, write: dict, backup_root: str, full_backup: bool = False) -> str:
+    """Back up, write the tags, re-read to check. Returns where the backup is.
+
+    The original tags always go into <backup_root>/tags-backup.json (a few KB per file;
+    restore_tags() undoes the write from it). full_backup also copies the whole file.
+    """
+    check_space(backup_root, (os.path.getsize(path) if full_backup else 0) + SPACE_MARGIN,
+                "the backup", backup_root)
+    check_space(os.path.dirname(path) or ".", SPACE_MARGIN, "the new tags", backup_root)
+    snap = tags.snapshot(path)
+    _save_tag_backup(backup_root, path, snap)
+    dest = os.path.join(backup_root, TAG_BACKUP)
+    if full_backup:
+        dest = backup_path(backup_root, path)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copy2(path, dest)
+    try:
+        tags.write(path, write["entries"], write["bpm"], write["key"])
+        verify(path, write)
+    except Exception as e:
+        try:                                 # never leave a half-written file behind
+            if full_backup:
+                shutil.copy2(dest, path)
+            else:
+                tags.restore(path, snap)
+        except Exception:
+            raise RuntimeError(f"{e} (the original is in {dest})") from e
+        raise RuntimeError(f"{e} (the file was put back as it was)") from e
     return dest
+
+
+def _save_tag_backup(backup_root: str, path: str, snap: dict) -> None:
+    os.makedirs(backup_root, exist_ok=True)
+    file = os.path.join(backup_root, TAG_BACKUP)
+    data = load_tag_backup(backup_root)
+    data.setdefault(os.path.abspath(path), snap)          # keep the first (oldest) state
+    tmp = file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, file)
+
+
+def load_tag_backup(backup_root: str) -> dict:
+    try:
+        with open(os.path.join(backup_root, TAG_BACKUP), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def restore_tags(backup_root: str, progress=None) -> tuple[int, list[str]]:
+    """Undo a write: put back the tags saved in <backup_root>/tags-backup.json.
+    Returns (files restored, ["path: error", ...])."""
+    data = load_tag_backup(backup_root)
+    if not data:
+        raise FileNotFoundError(f"No {TAG_BACKUP} in {backup_root}")
+    ok, failed = 0, []
+    for n, (path, snap) in enumerate(data.items()):
+        if progress:
+            progress(n, len(data), path)
+        try:
+            tags.restore(path, snap)
+            ok += 1
+        except Exception as e:
+            failed.append(f"{path}: {e}")
+    return ok, failed
+
+
+def backup_copies(backup_dir: str = DEFAULT_BACKUP_DIR, skip: str | None = None) -> tuple[int, int, list[str]]:
+    """Whole-file copies in the backup folders: (number of files, bytes, dated folders that have them).
+    tags-backup.json files are not counted. `skip` leaves one dated folder out (e.g. this run's)."""
+    n = size = 0
+    folders = []
+    for root in _dated_folders(backup_dir):
+        if skip and os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.abspath(skip)):
+            continue
+        found = False
+        for dirpath, _, files in os.walk(root):
+            for f in files:
+                if dirpath == root and f in (TAG_BACKUP, TAG_BACKUP + ".tmp"):
+                    continue
+                try:
+                    size += os.path.getsize(os.path.join(dirpath, f))
+                except OSError:
+                    pass
+                n += 1
+                found = True
+        if found:
+            folders.append(root)
+    return n, size, folders
+
+
+def clean_backups(backup_dir: str = DEFAULT_BACKUP_DIR, skip: str | None = None) -> tuple[int, int]:
+    """Delete whole-file copies and empty folders from the backups; keep every tags-backup.json
+    (so Undo still works). Returns (files deleted, bytes freed)."""
+    n = freed = 0
+    _, _, folders = backup_copies(backup_dir, skip)
+    for root in folders:
+        for dirpath, _, files in os.walk(root, topdown=False):
+            for f in files:
+                if dirpath == root and f == TAG_BACKUP:
+                    continue
+                p = os.path.join(dirpath, f)
+                try:
+                    sz = os.path.getsize(p)
+                    os.remove(p)
+                    n += 1
+                    freed += sz
+                except OSError:
+                    pass
+    remove_empty_folders(backup_dir)
+    return n, freed
+
+
+def remove_empty_folders(backup_dir: str = DEFAULT_BACKUP_DIR) -> None:
+    """Remove empty folders left inside the backups folder (never the backups folder itself)."""
+    for root in _dated_folders(backup_dir):
+        for dirpath, _, _ in os.walk(root, topdown=False):
+            try:
+                os.rmdir(dirpath)          # only succeeds when empty
+            except OSError:
+                pass
+
+
+def _dated_folders(backup_dir: str) -> list[str]:
+    try:
+        names = os.listdir(backup_dir)
+    except OSError:
+        return []
+    return [os.path.join(backup_dir, d) for d in sorted(names)
+            if os.path.isdir(os.path.join(backup_dir, d))]
+
+
+SPACE_MARGIN = 20 * 1024 * 1024
+
+
+def check_space(folder: str, needed: int, what: str, backup_root: str = "") -> None:
+    """Fail before touching the file when the disk is too full."""
+    probe = folder
+    while probe and not os.path.exists(probe):
+        probe = os.path.dirname(probe)
+    try:
+        free = shutil.disk_usage(probe or ".").free
+    except OSError:
+        return
+    if free < needed:
+        where = os.path.dirname(backup_root) if backup_root else ""
+        hint = f" Old backups you no longer need can be deleted from {where}." if where else ""
+        raise OSError(f"Not enough disk space for {what}: needs {needed // 2**20} MB, "
+                      f"{free // 2**20} MB free.{hint}")
 
 
 def verify(path: str, write: dict) -> None:
@@ -145,6 +297,8 @@ def verify(path: str, write: dict) -> None:
         got = serato.cues(ft.entries)
         if {s: (c.ms, c.color) for s, c in want.items()} != {s: (c.ms, c.color) for s, c in got.items()}:
             raise RuntimeError("cue check after writing did not match")
+        if ft.markers1 is not None and serato.markers1_with_cues(ft.markers1, want) != ft.markers1:
+            raise RuntimeError("cue check of Serato Markers_ after writing did not match")
     if write["key"] is not None and ft.key != write["key"]:
         raise RuntimeError("key check after writing did not match")
 

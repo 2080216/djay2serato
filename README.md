@@ -11,16 +11,25 @@ files in Serato's own format.
 
 | djay | Written to the file as |
 |---|---|
-| Hot cues 1–8 (time, colour, name) | Serato `Markers2` tag (MP3: ID3 GEOB, MP4/M4A: Serato atom) |
-| BPM | `TBPM` (MP3) / `tmpo` (MP4), only if the file has none* |
-| Key | `TKEY` (MP3) / `initialkey` (MP4), only if the file has none* |
+| Hot cues 1–8 (time, colour, name) | Serato `Markers2` tag (MP3/WAV/AIFF: ID3 GEOB, MP4/M4A: Serato atom, FLAC: `SERATO_MARKERS_V2` comment) |
+| BPM | `TBPM` (MP3/WAV/AIFF) / `tmpo` (MP4) / `BPM` (FLAC), only if the file has none* |
+| Key | `TKEY` (MP3/WAV/AIFF) / `initialkey` (MP4) / `INITIALKEY` (FLAC), only if the file has none* |
 
 \* or tick *Replace BPM/key the file already has* (`--overwrite-tags`).
 
+File types: MP3, WAV, AIFF, FLAC, M4A/MP4 (AAC and ALAC). Not yet: Ogg Vorbis, whose Serato
+tag format isn't documented, and raw `.aac` files, where Serato keeps cues in its own folder.
+
 - **See before you write.** The app lists every track and shows exactly what it would
   write. Nothing changes until you press **Write** and confirm.
-- **Backups.** Every file is copied to `Music\djay2serato backups\<date time>\` before
-  it is changed.
+- **Backups.** Before a file is changed, its original tags (a few KB) are saved to
+  `Music\djay2serato backups\<date time>\tags-backup.json`. **File → Undo a write**
+  (or `--restore <that folder>`) puts them back. Tick *Also keep full copies of the files*
+  (`--full-backup`) to copy each whole file as well; that needs as much free space as the
+  files. If a write fails, the file is put back as it was, and nothing is written when the
+  disk is too full. **File → Delete song copies from backups** (`--clean-backups`) removes
+  whole-file copies and empty folders but keeps the saved tags; after a write the app offers
+  this by itself when older copies are there.
 - **djay is never touched.** The library is copied to a temp folder and read from there.
 - **Merges with Serato.** djay cues replace Serato cues in the same slot. Other Serato
   cues, loops, flips, track colour and BPM lock stay as they are. You can also choose to
@@ -81,12 +90,14 @@ Then start the window with `djay2serato-gui`, or use `djay2serato` in a terminal
 Options at the bottom: how to combine cues with Serato's, whether to write BPM and key,
 and whether to replace BPM/key the file already has. **File → Open backups folder**
 shows the backups. **File → Add shortcuts to Desktop and Start menu** (re)creates the
-shortcuts, for example after you move the app.
+shortcuts, for example after you move the app. When you open a newer copy (a new
+`djay2serato.exe` or ZIP), it moves your existing Desktop and Start menu shortcuts and
+the right-click menu over to that copy by itself.
 
 ### Right-click menu
 
 In the app, choose **Right-click menu → Add "Write djay info to file"**. Then right-click
-MP3/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
+MP3/WAV/AIFF/FLAC/M4A/MP4 files or a folder in File Explorer and choose **Write djay info to file**:
 the app opens with just those tracks. On Windows 11 it's under **Show more options**
 (or Shift+right-click). It only adds entries for your Windows user (no admin rights);
 remove it from the same menu. If you move `djay2serato.exe` or the djay2serato folder, add it again.

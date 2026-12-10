@@ -45,6 +45,11 @@ def install(base: str = CLASSES) -> None:
             winreg.SetValueEx(k, "MultiSelectModel", 0, winreg.REG_SZ, "Player")
             if icon:
                 winreg.SetValueEx(k, "Icon", 0, winreg.REG_SZ, icon)
+            else:
+                try:
+                    winreg.DeleteValue(k, "Icon")      # left by an earlier djay2serato.exe
+                except OSError:
+                    pass
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key + r"\command") as k:
             winreg.SetValueEx(k, None, 0, winreg.REG_SZ, cmd)
 
@@ -62,7 +67,25 @@ def uninstall(base: str = CLASSES) -> None:
 def installed(base: str = CLASSES) -> bool:
     import winreg
     try:
-        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, _menu_keys(base)[0][0]))
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"{base}\Directory\shell\{KEY_NAME}"))
         return True
     except OSError:
         return False
+
+
+def refresh(base: str = CLASSES) -> bool:
+    """If the menu is installed but runs another copy of djay2serato, or lacks a file type
+    this copy supports, point it at this copy. Returns True if it changed anything."""
+    import winreg
+    if not installed(base):
+        return False
+    cmd = command()
+    for key, _ in _menu_keys(base):
+        try:
+            current = winreg.QueryValue(winreg.HKEY_CURRENT_USER, key + r"\command")
+        except OSError:
+            current = None
+        if current != cmd:
+            install(base)
+            return True
+    return False
