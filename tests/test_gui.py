@@ -64,5 +64,23 @@ class ShellMenuTest(unittest.TestCase):
         self.assertTrue(cmd.endswith('--from-menu "%1"'))
 
 
+class ThemeTest(unittest.TestCase):
+    def test_theme_files_are_bundled(self):
+        for name in ("sv.tcl", "LICENSE", "theme/light.tcl", "theme/dark.tcl",
+                     "theme/spritesheet_light.png", "theme/spritesheet_dark.png"):
+            self.assertTrue(os.path.exists(os.path.join(gui.THEME_DIR, name)), name)
+
+    def test_theme_mode(self):
+        self.assertEqual(gui.theme_mode("dark"), "dark")
+        self.assertEqual(gui.theme_mode("light"), "light")
+        self.assertIn(gui.theme_mode("system"), ("light", "dark"))
+
+    def test_saved_theme_ignores_unknown_values(self):
+        with mock.patch.dict(os.environ, {"DJAY2SERATO_THEME": "neon"}):
+            self.assertEqual(gui._saved_theme(), "system")
+        with mock.patch.dict(os.environ, {"DJAY2SERATO_THEME": "dark"}):
+            self.assertEqual(gui._saved_theme(), "dark")
+
+
 if __name__ == "__main__":
     unittest.main()

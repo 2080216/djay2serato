@@ -96,6 +96,8 @@ shortcuts, for example after you move the app. When you open a newer copy (a new
 `djay2serato.exe` or ZIP), it moves your existing Desktop and Start menu shortcuts and
 the right-click menu over to that copy by itself.
 
+The window follows Windows' light or dark mode; **Theme** in the menu bar picks one instead.
+
 ### Right-click menu
 
 In the app, choose **Right-click menu → Add "Write djay info to file"**. Then right-click
@@ -186,4 +188,5 @@ other versions may store data differently. Use at your own risk and keep backups
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The window uses the
+[Sun Valley ttk theme](https://github.com/rdbende/Sun-Valley-ttk-theme) (MIT, in `djay2serato/_theme`).

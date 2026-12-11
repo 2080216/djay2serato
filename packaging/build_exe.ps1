@@ -27,10 +27,12 @@ VSVersionInfo(
 "@ | Set-Content -Encoding UTF8 $versionFile
 
 $icon = Join-Path $PSScriptRoot "djay2serato.ico"
+$theme = Join-Path $root "djay2serato\_theme"
 & $Python -m PyInstaller --noconfirm --clean --onefile --windowed `
     --name djay2serato `
     --icon $icon `
     --add-data "$icon;." `
+    --add-data "$theme;djay2serato\_theme" `
     --version-file $versionFile `
     --paths $root `
     --distpath (Join-Path $root "dist") `
