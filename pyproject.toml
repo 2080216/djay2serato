@@ -28,3 +28,6 @@ djay2serato-gui = "djay2serato.gui:cli"
 
 [tool.setuptools]
 packages = ["djay2serato"]
+
+[tool.setuptools.package-data]
+djay2serato = ["_theme/*", "_theme/theme/*"]
