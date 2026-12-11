@@ -47,10 +47,12 @@ THEME_CHOICES = {"system": "Match Windows", "light": "Light", "dark": "Dark"}
 PALETTE = {
     "light": {"muted": "#5f5f5f", "change": "#9d5d00", "same": "#6e6e6e", "problem": "#c42b1c",
               "written": "#0f7b0f", "surface": "#ffffff", "text": "#1c1c1c", "border": "#e5e5e5",
-              "hint": "#8a8a8a", "field": "#fdfdfd"},
+              "hint": "#8a8a8a", "field": "#fdfdfd",
+              "bar": "#f0f0f0", "bar_fg": "#1c1c1c", "bar_active": "#dcdcdc"},
     "dark": {"muted": "#a8a8a8", "change": "#fcb44b", "same": "#9a9a9a", "problem": "#ff99a4",
              "written": "#6ccb5f", "surface": "#272727", "text": "#f3f3f3", "border": "#3a3a3a",
-             "hint": "#8a8a8a", "field": "#292929"},
+             "hint": "#8a8a8a", "field": "#292929",
+             "bar": "#202020", "bar_fg": "#f3f3f3", "bar_active": "#3a3a3a"},
 }
 # Sun Valley sizes its fonts in pixels, which don't grow with Windows display scaling;
 # points do. (name, points)
@@ -77,11 +79,28 @@ def _dark_title_bar(win: tk.Misc, dark: bool) -> None:
     """Match the Windows title bar to the theme (Windows 10 20H1+ and 11; ignored elsewhere)."""
     try:
         import ctypes
+        win.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
         value = ctypes.c_int(1 if dark else 0)
         for attr in (20, 19):    # DWMWA_USE_IMMERSIVE_DARK_MODE (19 on older Windows 10)
             if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(value), 4) == 0:
                 break
+        # Windows 10 only repaints the title bar when the frame changes.
+        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    except Exception:
+        pass
+
+
+def _dark_menus(dark: bool) -> None:
+    """Draw the drop-down menus dark or light (uxtheme SetPreferredAppMode / FlushMenuThemes,
+    the calls Windows' own apps use; ignored where they don't exist)."""
+    try:
+        import ctypes
+        ux = ctypes.WinDLL("uxtheme")
+        set_mode = ux[135]               # SetPreferredAppMode (Windows 10 1903+)
+        set_mode.argtypes, set_mode.restype = [ctypes.c_int], ctypes.c_int
+        set_mode(2 if dark else 3)       # ForceDark / ForceLight
+        ux[136]()                        # FlushMenuThemes
     except Exception:
         pass
 
@@ -149,6 +168,7 @@ class App(tk.Tk):
         self.report_callback_exception = self._on_error
         self._build()
         self.apply_theme()
+        self.bind("<Map>", self._on_first_map, add="+")
         self.after(50, self._poll)
         self.after(100, self.reload)
 
@@ -157,8 +177,23 @@ class App(tk.Tk):
 
     # ---------- layout ----------
     def _build(self):
-        menubar = tk.Menu(self)
-        m_file = tk.Menu(menubar, tearoff=False)
+        # Windows draws a native menu bar white whatever the theme, so the menu bar is a row of
+        # buttons the theme can colour. Alt+F etc. still open them (underlined letters).
+        self.menubar = tk.Frame(self, bd=0, highlightthickness=0)
+        self.menubar.pack(side="top", fill="x")
+        self.menu_buttons: list[tk.Menubutton] = []
+        self.menus: list[tk.Menu] = []
+
+        def menu(label: str) -> tk.Menu:
+            b = tk.Menubutton(self.menubar, text=label, underline=0, relief="flat", bd=0,
+                              padx=self._px(10), pady=self._px(4), takefocus=False)
+            b.pack(side="left")
+            m = tk.Menu(b, tearoff=False)
+            b.configure(menu=m)
+            self.menu_buttons.append(b)
+            self.menus.append(m)
+            return m
+        m_file = menu("File")
         m_file.add_command(label="Reload djay library", command=self.reload, accelerator="F5")
         m_file.add_command(label="Show whole library", command=self.show_all_library)
         m_file.add_command(label="Open backups folder", command=self.open_backups)
@@ -167,24 +202,19 @@ class App(tk.Tk):
         m_file.add_command(label="Add shortcuts to Desktop and Start menu", command=self.make_shortcuts)
         m_file.add_separator()
         m_file.add_command(label="Exit", command=self.destroy)
-        menubar.add_cascade(label="File", menu=m_file)
-        self.m_tools = tk.Menu(menubar, tearoff=False)
+        self.m_tools = menu("Right-click menu")
         self.m_tools.add_command(label="Add \"Write djay info to file\" to the right-click menu",
                                  command=self.install_menu)
         self.m_tools.add_command(label="Remove it from the right-click menu", command=self.uninstall_menu)
-        menubar.add_cascade(label="Right-click menu", menu=self.m_tools)
-        m_view = tk.Menu(menubar, tearoff=False)
+        m_view = menu("Theme")
         for value, label in THEME_CHOICES.items():
             m_view.add_radiobutton(label=label, value=value, variable=self.theme_choice, command=self.set_theme)
-        menubar.add_cascade(label="Theme", menu=m_view)
-        m_help = tk.Menu(menubar, tearoff=False)
+        m_help = menu("Help")
         m_help.add_command(label="How it works", command=self.show_help)
         m_help.add_command(label="About", command=lambda: messagebox.showinfo(
             "About", f"djay2serato {__version__}\n\nCopies hot cues, BPM and key from djay Pro "
                      "into the tags Serato DJ reads.\nNot affiliated with Algoriddim or Serato.",
             parent=self))
-        menubar.add_cascade(label="Help", menu=m_help)
-        self.config(menu=menubar)
         self.bind("<F5>", lambda e: self.reload())
 
         P = self._px
@@ -321,7 +351,14 @@ class App(tk.Tk):
             self.tree.tag_configure(tag, foreground=p[tag])
         self.mode = mode
         self._recolor()
-        _dark_title_bar(self, mode == "dark")
+        _dark_menus(mode == "dark")
+        if self.winfo_ismapped():
+            _dark_title_bar(self, mode == "dark")
+
+    def _on_first_map(self, event):
+        if event.widget is self and not getattr(self, "_title_bar_done", False):
+            self._title_bar_done = True
+            _dark_title_bar(self, self.mode == "dark")
 
     def _on_theme_changed(self, event):
         # Sun Valley calls tk_setPalette when the theme changes, which gives every widget
@@ -341,6 +378,14 @@ class App(tk.Tk):
         self.details.configure(background=p["surface"], foreground=p["text"],
                                selectbackground="#2f60d8", selectforeground="#ffffff",
                                insertbackground=p["text"])
+        self.menubar.configure(background=p["bar"])
+        for b in self.menu_buttons:
+            b.configure(background=p["bar"], foreground=p["bar_fg"], activebackground=p["bar_active"],
+                        activeforeground=p["bar_fg"])
+        if sys.platform != "win32":     # Windows draws the drop-down menus itself (see _dark_menus)
+            for m in self.menus:
+                m.configure(background=p["surface"], foreground=p["text"], activebackground=p["bar_active"],
+                            activeforeground=p["text"], selectcolor=p["text"], relief="solid", bd=1)
 
     def set_theme(self):
         self.apply_theme()
