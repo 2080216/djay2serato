@@ -8,7 +8,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 
-from . import djay, serato, tags
+from . import beatgrid, djay, serato, tags
 
 # djay places cues this much earlier than Serato on MP3s with a Xing/Info header
 # (measured: exactly 50.0 ms on every such cue it imported from Serato tags).
@@ -31,6 +31,7 @@ class Options:
     no_bpm: bool = False
     no_key: bool = False
     no_color: bool = False
+    no_beatgrid: bool = False
 
 
 @dataclass
@@ -50,14 +51,14 @@ def fmt_time(ms: int) -> str:
 def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
     """Return (human-readable changes, write arguments) for one track."""
     changes: list[str] = []
-    write: dict = {"entries": None, "bpm": None, "key": None}
+    write: dict = {"entries": None, "bpm": None, "key": None, "beatgrid": None}
+    offset = opts.offset_ms
+    if not opts.no_mp3_fix and tags.mp3_has_gapless_header(track.path):
+        offset += MP3_GAPLESS_MS
 
     if opts.cues != "skip" and track.cues:
         current = serato.cues(ft.entries)
         new = {} if opts.cues == "replace" else dict(current)
-        offset = opts.offset_ms
-        if not opts.no_mp3_fix and tags.mp3_has_gapless_header(track.path):
-            offset += MP3_GAPLESS_MS
         for c in track.cues:
             ms = max(0, int(round(c.time * 1000 + offset)))
             old = current.get(c.slot)
@@ -108,9 +109,39 @@ def plan(track: djay.Track, ft: tags.FileTags, opts) -> tuple[list[str], dict]:
         if not ft.key or (opts.overwrite_tags and ft.key.strip() != track.key):
             write["key"] = track.key
             changes.append(f"  key: {ft.key or '(none)'} -> {track.key}")
+    if not getattr(opts, "no_beatgrid", False) and track.analysis:
+        _plan_beatgrid(track, ft, offset, changes, write)
     for why in track.skipped_cues:
         changes.append(f"  (not copied: {why})")
     return changes, write
+
+
+def _plan_beatgrid(track: djay.Track, ft: tags.FileTags, offset_ms: float,
+                   changes: list[str], write: dict) -> None:
+    if track.grid_edited:
+        changes.append("  (not copied: beatgrid edited by hand in djay, not supported yet)")
+        return
+    try:
+        grid = djay.load_grid(track.analysis)
+    except Exception as e:      # unreadable or half-written analysis file
+        changes.append(f"  (not copied: beatgrid, djay's analysis file could not be read: {e})")
+        return
+    if grid is None:
+        return
+    off = offset_ms / 1000.0
+    if track.straight_grid:
+        new = beatgrid.straight(grid, track.bpm, off)
+    else:
+        new = beatgrid.fluid(grid, off)
+    if new.first < 0:
+        changes.append("  (not copied: beatgrid would start before 0:00 with this offset)")
+        return
+    current = serato.parse_beatgrid(ft.beatgrid)
+    if serato.same_beatgrid(current, new):
+        return
+    kind = "straight" if track.straight_grid else "fluid"
+    write["beatgrid"] = serato.build_beatgrid(new)
+    changes.append(f"  beatgrid: {beatgrid.describe(current)} -> {kind}, {beatgrid.describe(new)}")
 
 
 def color_name(color: str | None) -> str:
@@ -176,7 +207,7 @@ def write_track(path: str, write: dict, backup_root: str, full_backup: bool = Fa
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.copy2(path, dest)
     try:
-        tags.write(path, write["entries"], write["bpm"], write["key"])
+        tags.write(path, write["entries"], write["bpm"], write["key"], write.get("beatgrid"))
         verify(path, write)
     except Exception as e:
         try:                                 # never leave a half-written file behind
@@ -338,6 +369,9 @@ def verify(path: str, write: dict) -> None:
         if ft.markers1 is not None and serato.markers1_with_cues(
                 ft.markers1, want, None if color == serato.NO_TRACK_COLOR else color) != ft.markers1:
             raise RuntimeError("cue check of Serato Markers_ after writing did not match")
+    if write.get("beatgrid") is not None and not serato.same_beatgrid(
+            serato.parse_beatgrid(ft.beatgrid), serato.parse_beatgrid(write["beatgrid"]), 1e-6):
+        raise RuntimeError("beatgrid check after writing did not match")
     if write["key"] is not None and ft.key != write["key"]:
         raise RuntimeError("key check after writing did not match")
 

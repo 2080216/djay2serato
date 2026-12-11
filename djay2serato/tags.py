@@ -20,8 +20,10 @@ SUPPORTED = {".mp3", ".flac"} | MP4_EXT | set(CHUNK_ID3)
 
 _MP4_MARKERS = "----:com.serato.dj:markersv2"
 _MP4_KEY = "----:com.apple.iTunes:initialkey"
+_MP4_BEATGRID = "----:com.serato.dj:beatgrid"
 # FLAC: Vorbis comments; the markers value is encoded like the MP4 atom.
 _FLAC_MARKERS, _FLAC_BPM, _FLAC_KEY = "SERATO_MARKERS_V2", "BPM", "INITIALKEY"
+_FLAC_BEATGRID = "SERATO_BEATGRID"
 
 
 @dataclass
@@ -30,6 +32,7 @@ class FileTags:
     bpm: str | None = None
     key: str | None = None
     markers1: bytes | None = None                  # Serato's older "Markers_" tag, if the file has one
+    beatgrid: bytes | None = None                  # "Serato BeatGrid" data (serato.parse_beatgrid)
 
 
 def supported(path: str) -> bool:
@@ -51,10 +54,12 @@ def read(path: str) -> FileTags:
         geob = t.getall("GEOB:Serato Markers2")
         entries = serato.parse_entries(geob[0].data) if geob else []
         m1 = t.getall("GEOB:Serato Markers_")
+        bg = t.getall("GEOB:Serato BeatGrid")
         bpm = t.get("TBPM")
         key = t.get("TKEY")
         return FileTags(entries, bpm.text[0] if bpm and bpm.text else None,
-                        key.text[0] if key and key.text else None, m1[0].data if m1 else None)
+                        key.text[0] if key and key.text else None, m1[0].data if m1 else None,
+                        bg[0].data if bg else None)
     if ext in MP4_EXT:
         t = MP4(path)
         tags = t.tags or {}
@@ -63,8 +68,10 @@ def read(path: str) -> FileTags:
             entries = serato.parse_entries(serato.mp4_unwrap(bytes(tags[_MP4_MARKERS][0])))
         bpm = tags.get("tmpo")
         key = tags.get(_MP4_KEY)
+        bg = tags.get(_MP4_BEATGRID)
         return FileTags(entries, str(bpm[0]) if bpm else None,
-                        bytes(key[0]).decode("utf-8", "replace") if key else None)
+                        bytes(key[0]).decode("utf-8", "replace") if key else None,
+                        beatgrid=(serato.mp4_unwrap_beatgrid(bytes(bg[0])) or None) if bg else None)
     if ext == ".flac":
         tags = FLAC(path).tags
         if tags is None:
@@ -72,11 +79,14 @@ def read(path: str) -> FileTags:
         markers = tags.get(_FLAC_MARKERS)
         entries = serato.parse_entries(serato.mp4_unwrap(markers[0].encode("ascii", "ignore"))) if markers else []
         bpm, key = tags.get(_FLAC_BPM), tags.get(_FLAC_KEY)
-        return FileTags(entries, bpm[0] if bpm else None, key[0] if key else None)
+        bg = tags.get(_FLAC_BEATGRID)
+        return FileTags(entries, bpm[0] if bpm else None, key[0] if key else None,
+                        beatgrid=(serato.mp4_unwrap_beatgrid(bg[0].encode("ascii", "ignore")) or None) if bg else None)
     raise ValueError(f"unsupported file type: {ext}")
 
 
-def write(path: str, entries: list | None, bpm: float | None, key: str | None) -> None:
+def write(path: str, entries: list | None, bpm: float | None, key: str | None,
+          beatgrid: bytes | None = None) -> None:
     """Write only what is given (None = leave that tag alone)."""
     ext = os.path.splitext(path)[1].lower()
     if ext == ".mp3" or ext in CHUNK_ID3:
@@ -107,6 +117,9 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.setall("TBPM", [TBPM(encoding=3, text=[_bpm_text(bpm)])])
         if key is not None:
             t.setall("TKEY", [TKEY(encoding=3, text=[key])])
+        if beatgrid is not None:
+            t.delall("GEOB:Serato BeatGrid")
+            t.add(GEOB(encoding=0, mime="application/octet-stream", desc="Serato BeatGrid", data=beatgrid))
         # Keep the ID3 version the file already uses (Serato reads v2.3 and v2.4).
         version = t.version[1] if t.version[1] in (3, 4) else 4
         if audio is None:
@@ -125,6 +138,8 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.tags["tmpo"] = [int(round(bpm))]
         if key is not None:
             t.tags[_MP4_KEY] = [MP4FreeForm(key.encode("utf-8"), dataformat=AtomDataType.UTF8)]
+        if beatgrid is not None:
+            t.tags[_MP4_BEATGRID] = [MP4FreeForm(serato.mp4_wrap_beatgrid(beatgrid), dataformat=AtomDataType.UTF8)]
         t.save()
         return
     if ext == ".flac":
@@ -137,6 +152,8 @@ def write(path: str, entries: list | None, bpm: float | None, key: str | None) -
             t.tags[_FLAC_BPM] = _bpm_text(bpm)
         if key is not None:
             t.tags[_FLAC_KEY] = key
+        if beatgrid is not None:
+            t.tags[_FLAC_BEATGRID] = serato.mp4_wrap_beatgrid(beatgrid).decode("ascii")
         t.save()
         return
     raise ValueError(f"unsupported file type: {ext}")
@@ -190,22 +207,26 @@ def snapshot(path: str) -> dict:
     if ext == ".mp3" or ext in CHUNK_ID3:
         t = _open_id3(path)[0]
         if t is None:
-            return {"kind": "id3", "markers2": None, "markers1": None, "bpm": None, "key": None}
+            return {"kind": "id3", "markers2": None, "markers1": None, "beatgrid": None, "bpm": None, "key": None}
         m2, m1 = t.getall("GEOB:Serato Markers2"), t.getall("GEOB:Serato Markers_")
+        bg = t.getall("GEOB:Serato BeatGrid")
         bpm, key = t.get("TBPM"), t.get("TKEY")
         return {"kind": "id3", "markers2": _b64(m2[0].data) if m2 else None,
                 "markers1": _b64(m1[0].data) if m1 else None,
+                "beatgrid": _b64(bg[0].data) if bg else None,
                 "bpm": list(bpm.text) if bpm else None, "key": list(key.text) if key else None}
     if ext in MP4_EXT:
         tags = MP4(path).tags or {}
         return {"kind": "mp4",
                 "markers2": _b64(tags[_MP4_MARKERS][0]) if _MP4_MARKERS in tags else None,
+                "beatgrid": _b64(tags[_MP4_BEATGRID][0]) if _MP4_BEATGRID in tags else None,
                 "bpm": list(tags["tmpo"]) if "tmpo" in tags else None,
                 "key": _b64(tags[_MP4_KEY][0]) if _MP4_KEY in tags else None}
     if ext == ".flac":
         tags = FLAC(path).tags
         get = (lambda k: list(tags[k]) if tags is not None and k in tags else None)
-        return {"kind": "flac", "markers2": get(_FLAC_MARKERS), "bpm": get(_FLAC_BPM), "key": get(_FLAC_KEY)}
+        return {"kind": "flac", "markers2": get(_FLAC_MARKERS), "beatgrid": get(_FLAC_BEATGRID),
+                "bpm": get(_FLAC_BPM), "key": get(_FLAC_KEY)}
     raise ValueError(f"unsupported file type: {ext}")
 
 
@@ -219,7 +240,10 @@ def restore(path: str, snap: dict) -> None:
             if audio is not None:
                 audio.add_tags()
                 t = audio.tags
-        for desc, key in (("Serato Markers2", "markers2"), ("Serato Markers_", "markers1")):
+        for desc, key in (("Serato Markers2", "markers2"), ("Serato Markers_", "markers1"),
+                          ("Serato BeatGrid", "beatgrid")):
+            if key not in snap:          # backup from before beatgrids were written
+                continue
             t.delall("GEOB:" + desc)
             if snap[key] is not None:
                 t.add(GEOB(encoding=0, mime="application/octet-stream", desc=desc, data=_unb64(snap[key])))
@@ -236,7 +260,10 @@ def restore(path: str, snap: dict) -> None:
         m = MP4(path)
         if m.tags is None:
             m.add_tags()
-        for k, val in ((_MP4_MARKERS, snap["markers2"]), (_MP4_KEY, snap["key"])):
+        for k, val in ((_MP4_MARKERS, snap["markers2"]), (_MP4_KEY, snap["key"]),
+                       (_MP4_BEATGRID, snap.get("beatgrid", ...))):
+            if val is ...:
+                continue
             if val is None:
                 m.tags.pop(k, None)
             else:
@@ -250,7 +277,10 @@ def restore(path: str, snap: dict) -> None:
         f = FLAC(path)
         if f.tags is None:
             f.add_tags()
-        for k, key in ((_FLAC_MARKERS, "markers2"), (_FLAC_BPM, "bpm"), (_FLAC_KEY, "key")):
+        for k, key in ((_FLAC_MARKERS, "markers2"), (_FLAC_BPM, "bpm"), (_FLAC_KEY, "key"),
+                       (_FLAC_BEATGRID, "beatgrid")):
+            if key not in snap:
+                continue
             if snap[key] is None:
                 if k in f.tags:
                     del f.tags[k]

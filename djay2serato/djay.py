@@ -5,11 +5,15 @@ files) to a temporary folder first, so djay can stay open and is never touched.
 """
 from __future__ import annotations
 
+import glob
 import os
+import plistlib
 import shutil
+import struct
 import sqlite3
 import tempfile
 import urllib.parse
+import zlib
 from dataclasses import dataclass, field
 
 from .tsaf import TsafError, decode
@@ -58,6 +62,9 @@ class Track:
     cues: list[Cue] = field(default_factory=list)
     skipped_cues: list[str] = field(default_factory=list)
     color: str | None = None     # Serato track colour "#RRGGBB" (None: no colour in djay)
+    straight_grid: bool | None = None    # djay shows a straight grid (False: Fluid Beatgrid)
+    grid_edited: bool = False            # the beatgrid was edited by hand in djay
+    analysis: str | None = None          # djay's analysis file for the track (.djayMetadata)
 
 
 def uri_to_path(uri: str) -> str | None:
@@ -93,7 +100,7 @@ def _cue(o) -> tuple[Cue | None, str | None]:
     return Cue(number - 1, float(time), name, color.upper()), None
 
 
-def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
+def load_tracks(db_path: str = DEFAULT_DB, analysis_dirs: list[str] | None = None) -> list[Track]:
     if not os.path.exists(db_path):
         raise FileNotFoundError(f"djay library not found: {db_path}")
     with tempfile.TemporaryDirectory(prefix="djay2serato-") as tmp:
@@ -110,6 +117,7 @@ def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
         finally:
             con.close()
 
+    analysis = analysis_files(analysis_dirs)
     tracks = []
     for uuid, recs in rows.items():
         loc = recs.get("localMediaItemLocations")
@@ -118,7 +126,7 @@ def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
         paths = [uri_to_path(u) for u in loc.get("sourceURIs", []) if isinstance(u, str)]
         paths = [p for p in paths if p]
         path = next((p for p in paths if os.path.exists(p)), paths[0] if paths else None)
-        t = Track(uuid, path)
+        t = Track(uuid, path, analysis=analysis.get(uuid))
         tids = loc.get("titleIDs") or []
         if tids and isinstance(tids[0], dict):
             t.title = tids[0].get("title", "") or ""
@@ -129,12 +137,15 @@ def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
             bpm = an.get("manualBPM", an.get("bpm"))
             t.bpm = float(bpm) if isinstance(bpm, (int, float)) and bpm > 0 else None
             t.key = key_name(an.get("manualKeySignatureIndex", an.get("keySignatureIndex")))
+            t.straight_grid = an.get("isStraightGrid") == 1
 
         ud = recs.get("mediaItemUserData")
         if ud:
             ci = ud.get("colorIndex")
             if isinstance(ci, int) and 0 <= ci < len(TRACK_COLORS):
                 t.color = TRACK_COLORS[ci][1]
+            edits = ud.get("beatGridEdits")
+            t.grid_edited = isinstance(edits, dict) and bool(edits)
             for o in ud.get("cuePoints", []) or []:
                 c, why = _cue(o)
                 if c:
@@ -145,3 +156,65 @@ def load_tracks(db_path: str = DEFAULT_DB) -> list[Track]:
         tracks.append(t)
     tracks.sort(key=lambda t: (t.path or "").lower())
     return tracks
+
+
+# --- beatgrids ---------------------------------------------------------------
+# djay keeps each track's analysis (beats, waveform, key ...) in its own file,
+# <analysis folder>\<2 digits>\<track uuid>.djayMetadata, a binary plist. In it,
+# deepBeatTrackerInfo.compressedBeats is zlib-compressed big-endian float32 beat times in
+# seconds: the beats djay's Fluid Beatgrid follows. firstDownBeatIndex is the first beat
+# that starts a bar, timeSignatureIndex the beats per bar.
+
+def default_analysis_dirs() -> list[str]:
+    local = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    dirs = glob.glob(os.path.join(local, "Packages", "*djay*", "LocalCache", "Local",
+                                  "Algoriddim", "djay", "Metadata"))
+    dirs.append(os.path.join(local, "Algoriddim", "djay", "Metadata"))
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def analysis_files(dirs: list[str] | None = None) -> dict[str, str]:
+    """{track uuid: path of its .djayMetadata file}."""
+    out: dict[str, str] = {}
+    for root in default_analysis_dirs() if dirs is None else dirs:
+        for sub in [root] + [os.path.join(root, d) for d in _listdir(root)]:
+            for name in _listdir(sub):
+                if name.endswith(".djayMetadata"):
+                    out.setdefault(name[:-len(".djayMetadata")], os.path.join(sub, name))
+    return out
+
+
+def _listdir(path: str) -> list[str]:
+    try:
+        return sorted(os.listdir(path))
+    except OSError:
+        return []
+
+
+@dataclass
+class DjayGrid:
+    beats: list[float]        # beat times, seconds
+    first_downbeat: int       # index into beats
+    beats_per_bar: int
+    bpm: float                # djay's (straight) BPM
+
+
+def load_grid(path: str) -> DjayGrid | None:
+    """The beats from a .djayMetadata file (None if it has none)."""
+    with open(path, "rb") as f:
+        info = plistlib.load(f).get("deepBeatTrackerInfo") or {}
+    raw = info.get("compressedBeats")
+    if not isinstance(raw, bytes):
+        return None
+    data = zlib.decompress(raw)
+    beats = list(struct.unpack(f">{len(data) // 4}f", data[:len(data) // 4 * 4]))
+    beats = [b for b in beats if b == b and b >= 0]           # drop NaN / negative
+    if len(beats) < 2 or any(b2 <= b1 for b1, b2 in zip(beats, beats[1:])):
+        return None
+    bpb = info.get("timeSignatureIndex")
+    bpb = bpb if isinstance(bpb, int) and 2 <= bpb <= 16 else 4
+    fdb = info.get("firstDownBeatIndex")
+    fdb = fdb if isinstance(fdb, int) and 0 <= fdb < len(beats) else 0
+    bpm = info.get("straightBPM", info.get("bpm"))
+    bpm = float(bpm) if isinstance(bpm, (int, float)) and bpm > 0 else 60.0 * (len(beats) - 1) / (beats[-1] - beats[0])
+    return DjayGrid(beats, fdb, bpb, bpm)

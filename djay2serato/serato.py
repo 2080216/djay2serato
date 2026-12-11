@@ -188,3 +188,57 @@ def markers1_with_cues(data: bytes, new: dict, color: str | None = None) -> byte
     if color is not None and len(out) >= 6 + count * _M1_ENTRY + 4:
         out[-4:] = _s32(int(color.lstrip("#"), 16))
     return bytes(out)
+
+
+# --- "Serato BeatGrid" -------------------------------------------------------
+# b"\x01\x00", u32 BE marker count, then 8-byte markers: f32 BE position (seconds) and,
+# for every marker but the last, u32 BE beats to the next marker; the last ("terminal")
+# marker has f32 BE BPM instead. Serato ends the tag with one more byte (its value seems
+# random); some files lack it. Each marker sits on a downbeat. In MP4 and FLAC the tag is
+# base64 with the same envelope as Markers2.
+MP4_BEATGRID_HEADER = b"application/octet-stream\x00\x00Serato BeatGrid\x00"
+
+
+@dataclass
+class BeatGrid:
+    markers: list          # [(position s, beats to next marker)], non-terminal markers
+    position: float        # terminal marker position (s)
+    bpm: float             # tempo from the terminal marker on
+
+    @property
+    def first(self) -> float:
+        return self.markers[0][0] if self.markers else self.position
+
+
+def parse_beatgrid(data: bytes | None) -> BeatGrid | None:
+    if not data or len(data) < 14 or data[:2] != b"\x01\x00":
+        return None
+    n = struct.unpack_from(">I", data, 2)[0]
+    if n < 1 or len(data) < 6 + 8 * n:
+        return None
+    markers = [struct.unpack_from(">fI", data, 6 + 8 * i) for i in range(n - 1)]
+    pos, bpm = struct.unpack_from(">ff", data, 6 + 8 * (n - 1))
+    return BeatGrid([(float(p), int(b)) for p, b in markers], float(pos), float(bpm))
+
+
+def build_beatgrid(grid: BeatGrid) -> bytes:
+    out = b"\x01\x00" + struct.pack(">I", len(grid.markers) + 1)
+    out += b"".join(struct.pack(">fI", p, b) for p, b in grid.markers)
+    return out + struct.pack(">ff", grid.position, grid.bpm) + b"\x00"
+
+
+def same_beatgrid(a: BeatGrid | None, b: BeatGrid | None, tol: float = 0.001) -> bool:
+    if a is None or b is None:
+        return a is b
+    return (len(a.markers) == len(b.markers)
+            and all(abs(p - q) <= tol and n == m for (p, n), (q, m) in zip(a.markers, b.markers))
+            and abs(a.position - b.position) <= tol and abs(a.bpm - b.bpm) <= 0.005)
+
+
+def mp4_unwrap_beatgrid(raw: bytes) -> bytes:
+    data = _b64decode(raw)
+    return data[len(MP4_BEATGRID_HEADER):] if data.startswith(MP4_BEATGRID_HEADER) else b""
+
+
+def mp4_wrap_beatgrid(data: bytes) -> bytes:
+    return _b64encode(MP4_BEATGRID_HEADER + data)
